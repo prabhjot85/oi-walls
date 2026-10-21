@@ -777,3 +777,4 @@ body { background: var(--bg); min-height: 100vh; }
   .signal-window-status { flex: 1; min-width: 62px; }
   .followthrough-table { min-width: 570px; }
 }
+:root {}
