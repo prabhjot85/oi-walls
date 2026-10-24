@@ -19,6 +19,12 @@ export const config = {
 
   indstocks: {
     accessToken: process.env.INDSTOCKS_TOKEN ?? '',
+    tokenIssuedAt: Number(process.env.INDSTOCKS_TOKEN_ISSUED_AT ?? 0),
+    totp: {
+      clientId: process.env.INDSTOCKS_TOTP_CLIENT_ID ?? '',
+      mpin: process.env.INDSTOCKS_TOTP_MPIN ?? '',
+      secret: process.env.INDSTOCKS_TOTP_SECRET ?? '',
+    },
     baseUrl: 'https://api.indstocks.com',
   },
 }

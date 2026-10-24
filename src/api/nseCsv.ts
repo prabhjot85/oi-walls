@@ -1,5 +1,6 @@
 import type { OptionType, RawOptionLeg } from '../types/options'
 import type { RecordedQuoteSnapshot } from '../store/positioningStore'
+import type { IndexSymbol } from '../types/market'
 
 function parseCsv(text: string): string[][] {
   const rows: string[][] = []
@@ -55,10 +56,18 @@ function estimatedDelta(type: OptionType, strike: number, spot: number): number 
   return type === 'CE' ? call : call - 1
 }
 
+function parseIndexSymbol(value: string): IndexSymbol {
+  const normalized = value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  if (normalized === 'NIFTY' || normalized === 'NIFTY50') return 'NIFTY'
+  if (normalized === 'BANKNIFTY' || normalized === 'NIFTYBANK') return 'BANKNIFTY'
+  if (normalized === 'SENSEX' || normalized === 'BSESENSEX') return 'SENSEX'
+  throw new Error(`Unsupported index in NSE CSV: ${value}`)
+}
+
 export async function parseNseEodCsvFiles(files: File[]): Promise<RecordedQuoteSnapshot[]> {
   if (!files.length) throw new Error('Choose NSE CSV exports for both CE and PE.')
 
-  const bySession = new Map<string, { spot: number; contract: string; legs: Map<string, RawOptionLeg>; types: Set<OptionType> }>()
+  const bySession = new Map<string, { symbol: IndexSymbol; date: string; spot: number; contract: string; legs: Map<string, RawOptionLeg>; types: Set<OptionType> }>()
   for (const file of files) {
     const rows = parseCsv(await file.text())
     const headerIndex = rows.findIndex((row) => row.some((column) => key(column) === 'OPTIONTYPE'))
@@ -79,6 +88,7 @@ export async function parseNseEodCsvFiles(files: File[]): Promise<RecordedQuoteS
       if (typeText !== 'CE' && typeText !== 'PE') continue
       const optionType = typeText as OptionType
       const date = parseDate(cells[columns.date] ?? '')
+      const symbol = parseIndexSymbol(cells[columns.symbol]?.trim() ?? '')
       const contract = `${cells[columns.symbol]?.trim().toUpperCase()}:${cells[columns.expiry]?.trim().toUpperCase()}`
       const strike = number(cells[columns.strike] ?? '')
       const close = number(cells[columns.close] ?? '')
@@ -88,7 +98,8 @@ export async function parseNseEodCsvFiles(files: File[]): Promise<RecordedQuoteS
       const changeContracts = changeOiText === '-' || changeOiText === '' ? 0 : number(changeOiText)
       const spot = number(cells[columns.spot] ?? '')
       if (![strike, close, open, oiContracts, changeContracts, spot].every(Number.isFinite) || spot <= 0) continue
-      const session = bySession.get(date) ?? { spot, contract, legs: new Map<string, RawOptionLeg>(), types: new Set<OptionType>() }
+      const key = `${symbol}:${date}`
+      const session = bySession.get(key) ?? { symbol, date, spot, contract, legs: new Map<string, RawOptionLeg>(), types: new Set<OptionType>() }
       if (session.contract !== contract) throw new Error(`${date}: the CE and PE exports must use the same symbol and expiry.`)
       session.spot = spot
       session.types.add(optionType)
@@ -100,16 +111,17 @@ export async function parseNseEodCsvFiles(files: File[]): Promise<RecordedQuoteS
         strike, optionType, oi, prevOi, ltp: close, prevLtp: open,
         delta: estimatedDelta(optionType, strike, spot), comparisonAvailable: true,
       })
-      bySession.set(date, session)
+      bySession.set(key, session)
     }
   }
 
-  const snapshots = [...bySession.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, session]) => {
+  const snapshots = [...bySession.values()].sort((a, b) => `${a.date}:${a.symbol}`.localeCompare(`${b.date}:${b.symbol}`)).map((session) => {
+    const { date } = session
     if (!session.types.has('CE') || !session.types.has('PE')) {
       throw new Error(`${date}: upload both the CE and PE NSE CSV exports for the same underlying, expiry, and date range.`)
     }
     return {
-      at: `${date}T15:30:00+05:30`, spot: session.spot,
+      at: `${date}T15:30:00+05:30`, spot: session.spot, symbol: session.symbol,
       legs: [...session.legs.values()], source: 'nse_eod' as const,
     }
   })

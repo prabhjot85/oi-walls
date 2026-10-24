@@ -71,7 +71,7 @@ export function VolatilityContext({ legs, spot, history = [] }: Props) {
         <article><small>ATM straddle</small><strong>{price(atmStraddle)}</strong><span>Nearest call + put LTP</span></article>
         <article><small>Quoted straddle</small><strong className="quoted-range">{quotedStraddleRange}</strong><span>{atmQuotedWidth === undefined ? 'Bid/ask unavailable' : `Combined bid/ask width ${price(atmQuotedWidth)}`}</span></article>
         <article><small>Near-ATM put − call IV</small><strong>{ivGap === undefined ? '—' : `${ivGap > 0 ? '+' : ''}${ivGap.toFixed(2)} pts`}</strong><span>Nearest OTM strikes; not delta-matched</span></article>
-        <article title="Realized volatility annualized from one-minute spot returns captured up to this replay point"><small>ATM IV − session realized vol</small><strong>{ivRealizedGap === undefined ? '—' : `${ivRealizedGap > 0 ? '+' : ''}${ivRealizedGap.toFixed(2)} pts`}</strong><span>{realizedVol === undefined ? 'Needs 30+ live minute captures' : `ATM IV ${atmIv!.toFixed(2)}% · realized ${realizedVol.toFixed(2)}% ann.`}</span></article>
+        <article title="Realized volatility annualized from captured spot returns up to this replay point"><small>ATM IV − session realized vol</small><strong>{ivRealizedGap === undefined ? '—' : `${ivRealizedGap > 0 ? '+' : ''}${ivRealizedGap.toFixed(2)} pts`}</strong><span>{realizedVol === undefined ? 'Needs 30+ live captures' : `ATM IV ${atmIv!.toFixed(2)}% · realized ${realizedVol.toFixed(2)}% ann.`}</span></article>
       </div>
       <div className="gamma-profile iv-smile">
         <div className="gamma-profile-title"><strong>IV smile · selected expiry</strong><span>Calls and puts by strike · percentage points</span></div>
@@ -93,7 +93,7 @@ export function VolatilityContext({ legs, spot, history = [] }: Props) {
         )) : <p className="context-empty">Gamma is not available for these saved rows yet. New live captures will store it when the provider supplies it.</p>}
         <div className="gamma-legend"><span><i className="gamma-call-key" /> Calls</span><span><i className="gamma-put-key" /> Puts</span></div>
       </div>
-      <p className="context-caveat">The quoted straddle sums the displayed top-of-book bid and ask; it is a snapshot, not a fill guarantee. The last-price straddle can differ. Gross gamma weight describes where listed open interest is gamma-sensitive. Strike HHI measures concentration (higher means more concentrated). OI does not identify who is long or short, so this is not net dealer GEX, a gamma flip, or a directional signal. IV versus realized uses one-minute spot samples up to this replay point, annualized; it needs at least 30 captured intervals and is only a rough same-session comparison. NSE EOD imports do not include IV or gamma.</p>
+      <p className="context-caveat">The quoted straddle sums the displayed top-of-book bid and ask; it is a snapshot, not a fill guarantee. The last-price straddle can differ. Gross gamma weight describes where listed open interest is gamma-sensitive. Strike HHI measures concentration (higher means more concentrated). OI does not identify who is long or short, so this is not net dealer GEX, a gamma flip, or a directional signal. IV versus realized uses captured spot samples (about every 30 seconds while recording) up to this replay point, annualized; it needs at least 30 captured intervals and is only a rough same-session comparison. NSE EOD imports do not include IV or gamma.</p>
     </section>
   )
 }

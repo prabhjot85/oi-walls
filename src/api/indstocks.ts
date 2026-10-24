@@ -1,9 +1,16 @@
 import axios from 'axios'
 import type { OptionType, RawOptionLeg } from '../types/options'
+import type { IndexSymbol } from '../types/market'
 
 const BASE = '/api/indstocks'
 const NIFTY_INDEX_ID = '40000001'
-let expiryCache: { day: string; expiry: string } | null = null
+const INDEX_ALIASES: Record<IndexSymbol, { underlying: string; exchange: 'NSE' | 'BSE'; names: string[] }> = {
+  NIFTY: { underlying: 'NIFTY', exchange: 'NSE', names: ['NIFTY 50', 'NIFTY'] },
+  BANKNIFTY: { underlying: 'BANKNIFTY', exchange: 'NSE', names: ['NIFTY BANK', 'BANKNIFTY', 'BANK NIFTY'] },
+  SENSEX: { underlying: 'SENSEX', exchange: 'BSE', names: ['SENSEX', 'BSE SENSEX'] },
+}
+const expiryCache = new Map<IndexSymbol, { day: string; expiry: string }>()
+let indexIdsCache: Promise<Map<string, string>> | null = null
 
 interface ApiEnvelope<T> {
   status?: string
@@ -39,32 +46,58 @@ function throwApiError(error: unknown): never {
   throw error
 }
 
-async function fetchNearestNiftyExpiry(): Promise<string> {
+async function fetchIndexIds(): Promise<Map<string, string>> {
+  if (!indexIdsCache) {
+    indexIdsCache = axios.get<string>(`${BASE}/market/instruments`, { params: { source: 'index' } })
+      .then(({ data }) => {
+        const rows = String(data).replace(/^\uFEFF/, '').split(/\r?\n/).slice(1)
+        return new Map(rows.flatMap((row) => {
+          const [exchange, name, securityId] = row.split(',').map((part) => part.trim())
+          return exchange && name && securityId ? [[`${exchange}:${name.toUpperCase()}`, securityId] as const] : []
+        }))
+      }).catch((error) => { indexIdsCache = null; throwApiError(error) })
+  }
+  return indexIdsCache
+}
+
+async function getUnderlyingId(symbol: IndexSymbol): Promise<string> {
+  if (symbol === 'NIFTY') return NIFTY_INDEX_ID
+  const { exchange, names } = INDEX_ALIASES[symbol]
+  const ids = await fetchIndexIds()
+  for (const name of names) {
+    const id = ids.get(`${exchange}:${name}`)
+    if (id) return id
+  }
+  throw new Error(`INDstocks index master did not include ${symbol} (${exchange}).`)
+}
+
+async function fetchNearestExpiry(symbol: IndexSymbol): Promise<string> {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-  if (expiryCache?.day === today) return expiryCache.expiry
+  const cached = expiryCache.get(symbol)
+  if (cached?.day === today) return cached.expiry
   try {
     const response = await axios.get<ApiEnvelope<string[]>>(`${BASE}/market/instruments/expiries`, {
-      params: { underlying: 'NIFTY', segment: 'DERIVATIVE' },
+      params: { underlying: INDEX_ALIASES[symbol].underlying, segment: 'DERIVATIVE' },
     })
     const expiry = response.data.data.find((date) => date >= today)
-    if (!expiry) throw new Error('INDstocks returned no upcoming NIFTY option expiry.')
-    expiryCache = { day: today, expiry }
+    if (!expiry) throw new Error(`INDstocks returned no upcoming ${symbol} option expiry.`)
+    expiryCache.set(symbol, { day: today, expiry })
     return expiry
   } catch (error) {
     throwApiError(error)
   }
 }
 
-/** Fetch one NIFTY option chain using INDstocks' server-side authenticated API. */
-export async function fetchIndstocksOptionChain(): Promise<{ spot: number; legs: RawOptionLeg[] }> {
-  const expiry = await fetchNearestNiftyExpiry()
+/** Fetch one supported index option chain using INDstocks' server-side authenticated API. */
+export async function fetchIndstocksOptionChain(symbol: IndexSymbol = 'NIFTY'): Promise<{ spot: number; legs: RawOptionLeg[]; expiry: string }> {
+  const expiry = await fetchNearestExpiry(symbol)
   let chain: OptionChain
   try {
     const response = await axios.get<ApiEnvelope<OptionChain>>(`${BASE}/market/option-chain`, {
       params: {
-        exchange: 'NSE',
+        exchange: INDEX_ALIASES[symbol].exchange,
         segment: 'INDEX',
-        'underlying-scrip': NIFTY_INDEX_ID,
+        'underlying-scrip': await getUnderlyingId(symbol),
         expiry,
         strike_count: 30,
       },
@@ -101,5 +134,5 @@ export async function fetchIndstocksOptionChain(): Promise<{ spot: number; legs:
     }
   }
 
-  return { spot: chain.underlying_ltp, legs }
+  return { spot: chain.underlying_ltp, legs, expiry: chain.expiry || expiry }
 }

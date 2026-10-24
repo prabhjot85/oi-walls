@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { buildPositioningSnapshot } from '../../engine/classify'
 import type { RecordedQuoteSnapshot } from '../../store/positioningStore'
 
-export type PositioningComparisonWindow = 'open' | 'previous_close' | 'last_5m' | 'last_15m' | 'last_30m'
+export type PositioningComparisonWindow = 'open' | 'previous_close' | 'last_1m' | 'last_5m' | 'last_15m' | 'last_30m'
 
 interface TimeframeOverviewProps {
   snapshots: RecordedQuoteSnapshot[]
@@ -14,6 +14,7 @@ interface TimeframeOverviewProps {
 const WINDOWS: { key: PositioningComparisonWindow; label: string; minutes?: number }[] = [
   { key: 'open', label: 'Since open' },
   { key: 'previous_close', label: 'Previous close' },
+  { key: 'last_1m', label: 'Last 1 min', minutes: 1 },
   { key: 'last_5m', label: 'Last 5 min', minutes: 5 },
   { key: 'last_15m', label: 'Last 15 min', minutes: 15 },
   { key: 'last_30m', label: 'Last 30 min', minutes: 30 },

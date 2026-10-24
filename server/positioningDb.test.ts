@@ -1,6 +1,4 @@
 import { describe, it, expect, vi } from 'vitest'
-import type { RawOptionLeg } from '../src/types/options'
-import type { PaperTrade, PaperSide, PaperThesis } from '../src/types/paperTrade'
 import {
   isValidSnapshot,
   type StoredQuoteSnapshot,

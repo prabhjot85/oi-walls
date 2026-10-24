@@ -18,6 +18,8 @@ import { formatCr } from '../../utils/format'
 import { buildPositioningSnapshot } from '../../engine/classify'
 import { getMockOptionChainAt, MOCK_SPOT } from '../../api/mock'
 import { parseNseEodCsvFiles } from '../../api/nseCsv'
+import { INDEX_SYMBOLS, INSTRUMENT_LABELS, STOCK_SYMBOLS, isIndexSymbol, isInstrumentSymbol, type InstrumentSymbol } from '../../types/market'
+import type { NewAppNotification } from '../../types/notification'
 
 function indiaTime(at: string): string {
   return new Date(at).toLocaleTimeString('en-GB', {
@@ -54,14 +56,20 @@ function sessionLabel(day: string): string {
   })
 }
 
-export function PositioningTab() {
-  const { snapshot, liveSnapshots, loading, error, load, useMock, setUseMock, lastRefreshed } =
+export function PositioningTab({ onNotification, focusRequest }: {
+  onNotification?: (notification: NewAppNotification) => void
+  focusRequest?: { symbol: InstrumentSymbol; requestId: number } | null
+}) {
+  const { snapshot, liveSnapshots, loading, error, load, useMock, setUseMock, activeSymbol, setActiveSymbol, lastRefreshed } =
     usePositioningStore()
+  const showingIndices = isIndexSymbol(activeSymbol)
+  const symbolOptions: readonly InstrumentSymbol[] = showingIndices ? INDEX_SYMBOLS : STOCK_SYMBOLS
 
   const [view, setView] = useState<'table' | 'chart'>('chart')
   const [showStrikes, setShowStrikes] = useState(false)
   const [showDeltaByStrike, setShowDeltaByStrike] = useState(false)
   const [replayProgress, setReplayProgress] = useState(1)
+  const [manualReplayTime, setManualReplayTime] = useState('09:15')
   const [requestedSession, setRequestedSession] = useState('')
   const [isPlaying, setIsPlaying] = useState(false)
   const [indstocksConfigured, setIndstocksConfigured] = useState(false)
@@ -71,6 +79,11 @@ export function PositioningTab() {
   const [tokenVisible, setTokenVisible] = useState(false)
   const [tokenSaving, setTokenSaving] = useState(false)
   const [tokenMessage, setTokenMessage] = useState('')
+  const [authMode, setAuthMode] = useState<'manual' | 'totp'>('manual')
+  const [totpConfigured, setTotpConfigured] = useState(false)
+  const [totpClientId, setTotpClientId] = useState('')
+  const [totpMpin, setTotpMpin] = useState('')
+  const [totpSecret, setTotpSecret] = useState('')
   const [alertsEnabled, setAlertsEnabled] = useState(() => localStorage.getItem('hedgewall:positioning-alerts') === 'true')
   const [alertMessage, setAlertMessage] = useState('')
   const lastAlertReading = useRef<{ key: string; at: string; verdict: string } | null>(null)
@@ -88,15 +101,21 @@ export function PositioningTab() {
     ? requestedSession
     : defaultReplaySession
   const sessionSnapshots = useMemo(() => liveSnapshots.filter(({ at }) => indiaDate(at) === selectedSession), [liveSnapshots, selectedSession])
+  const selectedExpiry = sessionSnapshots.find(({ expiry }) => expiry)?.expiry
+  const previousSessionExpiry = liveSnapshots
+    .filter(({ at, source, expiry }) => source !== 'nse_eod' && expiry && indiaDate(at) < selectedSession)
+    .at(-1)?.expiry
+  const expiryRolled = Boolean(selectedExpiry && previousSessionExpiry && selectedExpiry !== previousSessionExpiry)
   const openingSnapshot = useMemo(() => getOpeningSnapshot(sessionSnapshots), [sessionSnapshots])
   const replayIndex = sessionSnapshots.length > 1
     ? Math.round(replayProgress * (sessionSnapshots.length - 1))
     : Math.max(0, sessionSnapshots.length - 1)
   const selectedLiveSnapshot = sessionSnapshots[replayIndex] ?? null
   const isNseEod = selectedLiveSnapshot?.source === 'nse_eod'
-  const rollingWindowMinutes = comparisonWindow === 'last_5m' ? 5 : comparisonWindow === 'last_15m' ? 15 : 30
+  const rollingWindowMinutes = comparisonWindow === 'last_1m' ? 1 : comparisonWindow === 'last_5m' ? 5 : comparisonWindow === 'last_15m' ? 15 : 30
   const isRollingWindow = comparisonWindow.startsWith('last_')
   const rollingBaselines = useMemo(() => ({
+    1: getRollingBaseline(sessionSnapshots, selectedLiveSnapshot, 1),
     5: getRollingBaseline(sessionSnapshots, selectedLiveSnapshot, 5),
     15: getRollingBaseline(sessionSnapshots, selectedLiveSnapshot, 15),
     30: getRollingBaseline(sessionSnapshots, selectedLiveSnapshot, 30),
@@ -111,8 +130,8 @@ export function PositioningTab() {
     ? openingBaselineAvailable
     : comparisonWindow === 'previous_close' ? previousCloseAvailable : rollingMatchedLegs > 0)
   const periodLabel = isNseEod ? 'NSE end-of-day' : selectedSession && selectedSession !== indiaDate(new Date().toISOString())
-    ? (comparisonWindow === 'open' ? 'session since open' : comparisonWindow === 'previous_close' ? 'session vs previous close' : `last ${rollingWindowMinutes} minutes`)
-    : (comparisonWindow === 'open' ? 'today since open' : comparisonWindow === 'previous_close' ? 'today vs previous close' : `last ${rollingWindowMinutes} minutes`)
+    ? (comparisonWindow === 'open' ? 'session since open' : comparisonWindow === 'previous_close' ? 'session vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
+    : (comparisonWindow === 'open' ? 'today since open' : comparisonWindow === 'previous_close' ? 'today vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
   const rollingBaselineLabel = rollingBaseline
     ? `${indiaTime(rollingBaseline.at)} IST · ${Math.round((Date.parse(selectedLiveSnapshot!.at) - Date.parse(rollingBaseline.at)) / 60_000)} min span`
     : `no capture within 2 minutes of the ${rollingWindowMinutes}-minute start`
@@ -140,6 +159,23 @@ export function PositioningTab() {
       })
     return buildPositioningSnapshot(legs, selectedLiveSnapshot.spot)
   }, [useMock, replayProgress, snapshot, selectedLiveSnapshot, isNseEod, openingSnapshot, openingBaselineAvailable, rollingBaseline, comparisonWindow, isRollingWindow])
+
+  const sinceOpenTradeRead = useMemo(() => {
+    const fallback = {
+      initiatedCr: displaySnapshot?.summary.initiatedCr ?? 0,
+      readPct: displaySnapshot?.summary.readPct ?? 0,
+    }
+    if (!selectedLiveSnapshot || !openingSnapshot || !openingBaselineAvailable) {
+      return fallback
+    }
+    const openingLegs = new Map(openingSnapshot.legs.map((leg) => [`${leg.strike}:${leg.optionType}`, leg]))
+    const legs = selectedLiveSnapshot.legs.map((leg) => {
+      const baseline = openingLegs.get(`${leg.strike}:${leg.optionType}`)
+      return { ...leg, prevOi: baseline?.oi ?? leg.oi, prevLtp: baseline?.ltp ?? leg.ltp, comparisonAvailable: Boolean(baseline) }
+    })
+    const summary = buildPositioningSnapshot(legs, selectedLiveSnapshot.spot).summary
+    return { initiatedCr: summary.initiatedCr, readPct: summary.readPct }
+  }, [selectedLiveSnapshot, openingSnapshot, openingBaselineAvailable, displaySnapshot])
 
   async function importNseFiles(fileList: FileList | null) {
     if (!fileList?.length) return
@@ -190,6 +226,33 @@ export function PositioningTab() {
     }
   }
 
+  async function setupIndstocksTotp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setTokenSaving(true)
+    setTokenMessage('Generating and verifying one access token…')
+    try {
+      const response = await fetch('/api/auth/totp', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId: totpClientId.trim(), mpin: totpMpin.trim(), secret: totpSecret.trim() }),
+      })
+      const body = await response.json() as { message?: string; authenticated?: boolean }
+      if (!response.ok || !body.authenticated) throw new Error(body.message ?? 'Could not configure automatic token generation.')
+      setIndstocksConfigured(true)
+      setTotpConfigured(true)
+      setIndstocksAuthState('valid')
+      setTotpClientId('')
+      setTotpMpin('')
+      setTotpSecret('')
+      setTokenMessage('Automatic token generation is on. The server will renew the token before it expires.')
+      setUseMock(false)
+      await load()
+    } catch (cause) {
+      setTokenMessage(cause instanceof Error ? cause.message : 'Could not configure automatic token generation.')
+    } finally {
+      setTokenSaving(false)
+    }
+  }
+
   async function togglePositioningAlerts() {
     if (alertsEnabled) {
       localStorage.setItem('hedgewall:positioning-alerts', 'false')
@@ -216,8 +279,15 @@ export function PositioningTab() {
   }
 
   useEffect(() => {
-    load()
-  }, [load])
+    load(activeSymbol)
+  }, [load, activeSymbol])
+
+  useEffect(() => {
+    if (!focusRequest) return
+    setUseMock(false)
+    setActiveSymbol(focusRequest.symbol)
+    if (activeSymbol === focusRequest.symbol) void load(focusRequest.symbol)
+  }, [focusRequest, activeSymbol, load, setActiveSymbol, setUseMock])
 
   useEffect(() => {
     fetch('/api/auth/status')
@@ -226,11 +296,13 @@ export function PositioningTab() {
         authenticated: boolean
         indstocksConfigured: boolean
         authState?: 'missing' | 'unverified' | 'valid' | 'invalid'
+        totpConfigured?: boolean
       }> : null)
       .then((status) => {
         if (!status) return
         setIndstocksConfigured(status.indstocksConfigured)
         setIndstocksAuthState(status.authState ?? (status.authenticated ? 'valid' : status.indstocksConfigured ? 'unverified' : 'missing'))
+        setTotpConfigured(Boolean(status.totpConfigured))
         if (status.authenticated) {
           setUseMock(false)
           void load()
@@ -241,11 +313,15 @@ export function PositioningTab() {
 
   useEffect(() => {
     if (!isPlaying) return
+    // Advance at a human-readable pace: one captured snapshot per second (or
+    // one simulated minute per second for the illustrative replay).
+    const frameCount = useMock ? 375 : Math.max(1, sessionSnapshots.length - 1)
+    const progressPerFrame = 1 / frameCount
     const timer = window.setInterval(() => {
-      setReplayProgress((progress) => Math.min(1, progress + 0.005))
-    }, 100)
+      setReplayProgress((progress) => Math.min(1, progress + progressPerFrame))
+    }, 1000)
     return () => window.clearInterval(timer)
-  }, [isPlaying])
+  }, [isPlaying, useMock, sessionSnapshots.length])
 
   useEffect(() => {
     if (replayProgress >= 1) setIsPlaying(false)
@@ -257,14 +333,15 @@ export function PositioningTab() {
       const store = usePositioningStore.getState()
       if (!store.loading) void store.load()
       void fetch('/api/auth/status')
-        .then((response) => response.ok ? response.json() as Promise<{ indstocksConfigured: boolean; authState?: 'missing' | 'unverified' | 'valid' | 'invalid'; authenticated: boolean }> : null)
+        .then((response) => response.ok ? response.json() as Promise<{ indstocksConfigured: boolean; authState?: 'missing' | 'unverified' | 'valid' | 'invalid'; authenticated: boolean; totpConfigured?: boolean }> : null)
         .then((status) => {
           if (!status) return
           setIndstocksConfigured(status.indstocksConfigured)
           setIndstocksAuthState(status.authState ?? (status.authenticated ? 'valid' : status.indstocksConfigured ? 'unverified' : 'missing'))
+          setTotpConfigured(Boolean(status.totpConfigured))
         })
         .catch(() => undefined)
-    }, 60_000)
+    }, 30_000)
     return () => window.clearInterval(timer)
   }, [useMock])
 
@@ -275,6 +352,61 @@ export function PositioningTab() {
   const replayEnd = useMock
     ? '15:30'
     : sessionSnapshots.length ? indiaTime(sessionSnapshots[sessionSnapshots.length - 1].at) : '15:30'
+  useEffect(() => {
+    setManualReplayTime(replayTime)
+  }, [replayTime, selectedSession])
+  const [manualHour, manualMinute] = manualReplayTime.split(':').map(Number)
+  const manualTimeMinutes = manualHour * 60 + manualMinute
+  const [endHour, endMinute] = replayEnd.split(':').map(Number)
+  const replayTimeIsValid = /^([01]\d|2[0-3]):[0-5]\d$/.test(manualReplayTime)
+    && manualTimeMinutes >= 9 * 60 + 15
+    && manualTimeMinutes <= endHour * 60 + endMinute
+  const stepReplayMinute = (direction: -1 | 1) => {
+    setIsPlaying(false)
+    if (useMock) {
+      const currentMinute = Math.round(replayProgress * 375)
+      setReplayProgress(Math.max(0, Math.min(375, currentMinute + direction)) / 375)
+      return
+    }
+    const currentAt = Date.parse(sessionSnapshots[replayIndex]?.at ?? '')
+    if (!Number.isFinite(currentAt)) return
+    const targetAt = currentAt + direction * 60_000
+    let nextIndex = -1
+    let nearestDistance = Number.POSITIVE_INFINITY
+    sessionSnapshots.forEach((item, index) => {
+      const at = Date.parse(item.at)
+      if (direction < 0 ? at >= currentAt : at <= currentAt) return
+      const distance = Math.abs(at - targetAt)
+      if (distance < nearestDistance) {
+        nextIndex = index
+        nearestDistance = distance
+      }
+    })
+    if (nextIndex >= 0) setReplayProgress(nextIndex / (sessionSnapshots.length - 1))
+  }
+  const selectReplayTime = (time: string) => {
+    const [hour, minute] = time.split(':').map(Number)
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return
+    setIsPlaying(false)
+    const targetMinutes = hour * 60 + minute
+    if (useMock) {
+      setReplayProgress(Math.max(0, Math.min(375, targetMinutes - (9 * 60 + 15))) / 375)
+      return
+    }
+    let nearestIndex = -1
+    let nearestDistance = Number.POSITIVE_INFINITY
+    sessionSnapshots.forEach((item, index) => {
+      const [snapshotHour, snapshotMinute] = indiaTime(item.at).split(':').map(Number)
+      const distance = Math.abs(snapshotHour * 60 + snapshotMinute - targetMinutes)
+      if (distance < nearestDistance) {
+        nearestIndex = index
+        nearestDistance = distance
+      }
+    })
+    if (nearestIndex >= 0 && sessionSnapshots.length > 1) {
+      setReplayProgress(nearestIndex / (sessionSnapshots.length - 1))
+    }
+  }
   const latestSessionSnapshot = sessionSnapshots.at(-1) ?? null
   const selectedPointIsLive = Boolean(!useMock && selectedSession === today && selectedLiveSnapshot && latestSessionSnapshot && selectedLiveSnapshot.at === latestSessionSnapshot.at)
   useEffect(() => {
@@ -287,14 +419,17 @@ export function PositioningTab() {
     const previous = lastAlertReading.current
     if (previous && previous.key === key && previous.at !== current.at && previous.verdict !== current.verdict
       && alertsEnabled && 'Notification' in window && Notification.permission === 'granted') {
+      const title = 'Hedgewall positioning changed'
+      const body = `${previous.verdict.toUpperCase()} → ${current.verdict.toUpperCase()} · ${periodLabel} · ${INSTRUMENT_LABELS[activeSymbol]} ${displaySnapshot.spot.toLocaleString('en-IN')}`
+      onNotification?.({ key: `positioning:${key}:${current.at}:${current.verdict}`, tab: 'positioning', title, body })
       new Notification('Hedgewall positioning changed', {
-        body: `${previous.verdict.toUpperCase()} → ${current.verdict.toUpperCase()} · ${periodLabel} · NIFTY ${displaySnapshot.spot.toLocaleString('en-IN')}`,
+        body,
         icon: '/favicon.svg',
-        tag: `hedgewall-positioning-${key}`,
+        tag: `hedgewall-positioning-${key}-${current.at}`,
       })
     }
     lastAlertReading.current = current
-  }, [selectedPointIsLive, hasComparisonBaseline, displaySnapshot, selectedSession, comparisonWindow, selectedLiveSnapshot, alertsEnabled, periodLabel])
+  }, [selectedPointIsLive, hasComparisonBaseline, displaySnapshot, selectedSession, comparisonWindow, selectedLiveSnapshot, alertsEnabled, periodLabel, activeSymbol, onNotification])
   const latestSnapshotAgeSec = latestSessionSnapshot
     ? Math.max(0, (Date.now() - Date.parse(latestSessionSnapshot.at)) / 1000)
     : Infinity
@@ -334,6 +469,30 @@ export function PositioningTab() {
         </h2>
 
         <div className="tab-controls">
+          <div className="instrument-universe-toggle" role="radiogroup" aria-label="Positioning instrument group">
+            <button type="button" role="radio" aria-checked={showingIndices} className={showingIndices ? 'active' : ''} onClick={() => {
+              setIsPlaying(false); setReplayProgress(1); setRequestedSession(''); setComparisonWindow('open')
+              setActiveSymbol('NIFTY'); setUseMock(false)
+            }}>Indices</button>
+            <button type="button" role="radio" aria-checked={!showingIndices} className={!showingIndices ? 'active' : ''} onClick={() => {
+              setIsPlaying(false); setReplayProgress(1); setRequestedSession(''); setComparisonWindow('open')
+              setActiveSymbol('RELIANCE'); setUseMock(false)
+            }}>Stocks</button>
+          </div>
+          <label className="index-select-label">{showingIndices ? 'Index' : 'Stock'}
+            <select aria-label={`Positioning ${showingIndices ? 'index' : 'stock'}`} value={activeSymbol} onChange={(event) => {
+              if (!isInstrumentSymbol(event.target.value)) return
+              const symbol = event.target.value
+              setIsPlaying(false)
+              setReplayProgress(1)
+              setRequestedSession('')
+              setComparisonWindow('open')
+              setActiveSymbol(symbol)
+              setUseMock(false)
+            }}>
+              {symbolOptions.map((symbol) => <option key={symbol} value={symbol}>{INSTRUMENT_LABELS[symbol]}</option>)}
+            </select>
+          </label>
           <div className="view-toggle">
             <button
               className={view === 'table' ? 'active' : ''}
@@ -354,11 +513,12 @@ export function PositioningTab() {
               type="checkbox"
               checked={useMock}
               onChange={(e) => {
+                if (e.target.checked && activeSymbol !== 'NIFTY') setActiveSymbol('NIFTY')
                 setUseMock(e.target.checked)
                 setComparisonWindow('open')
                 setReplayProgress(1)
                 setIsPlaying(false)
-                void load()
+                void load(e.target.checked ? 'NIFTY' : activeSymbol)
               }}
             />
             Mock data
@@ -378,14 +538,14 @@ export function PositioningTab() {
             {indstocksAuthState === 'invalid' ? 'INDstocks token expired / rejected' : indstocksAuthState === 'valid' ? 'INDstocks connected' : indstocksConfigured ? 'Update INDstocks token' : 'Connect INDstocks'}
           </button>
 
-          <label className="nse-import-btn">
+          {isIndexSymbol(activeSymbol) && <label className="nse-import-btn">
             {nseImporting ? 'Importing NSE…' : 'Import NSE CSV'}
             <input type="file" accept=".csv,text/csv" multiple disabled={nseImporting} onChange={(event) => {
               void importNseFiles(event.currentTarget.files)
               event.currentTarget.value = ''
             }} />
-          </label>
-          <button className="refresh-btn" onClick={load} disabled={loading}>
+          </label>}
+          <button className="refresh-btn" onClick={() => void load(activeSymbol)} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
 
@@ -408,12 +568,12 @@ export function PositioningTab() {
       {alertMessage && <div className="token-feedback" role="status">{alertMessage}</div>}
 
       {showTokenSettings && (
-        <form className="token-settings-panel" onSubmit={(event) => void saveIndstocksToken(event)}>
+        <form className="token-settings-panel" onSubmit={(event) => void (authMode === 'totp' ? setupIndstocksTotp(event) : saveIndstocksToken(event))}>
           <div className="token-settings-copy">
-            <strong>INDstocks access token</strong>
-            <span>{indstocksAuthState === 'invalid' ? 'The saved token was rejected. Paste a fresh token to reconnect.' : 'Paste a current token. We’ll validate it before saving.'}</span>
+            <strong>{authMode === 'totp' ? 'Automatic token generation' : 'INDstocks access token'}</strong>
+            <span>{authMode === 'totp' ? 'Enable TOTP on INDstocks first. The secret is shown once there; enter it here to store it locally.' : indstocksAuthState === 'invalid' ? 'The saved token was rejected. Paste a fresh token to reconnect.' : 'Paste a current token. We’ll validate it before saving.'}</span>
           </div>
-          <div className="token-input-row">
+          {authMode === 'manual' ? <div className="token-input-row">
             <input
               aria-label="INDstocks access token"
               autoComplete="off"
@@ -429,10 +589,24 @@ export function PositioningTab() {
             <button className="refresh-btn" type="submit" disabled={tokenSaving || !tokenInput.trim()}>
               {tokenSaving ? 'Checking…' : 'Save token'}
             </button>
-            <button className="token-secondary-btn" type="button" onClick={() => setShowTokenSettings(false)}>Close</button>
-          </div>
+          </div> : <div className="token-input-row totp-input-row">
+            <input aria-label="INDstocks Client ID" autoComplete="off" spellCheck={false} value={totpClientId} onChange={(event) => setTotpClientId(event.target.value)} placeholder="Client ID" />
+            <input aria-label="INDstocks MPIN" autoComplete="off" type="password" value={totpMpin} onChange={(event) => setTotpMpin(event.target.value)} placeholder="MPIN" />
+            <input aria-label="INDstocks TOTP secret" autoComplete="off" spellCheck={false} type="password" value={totpSecret} onChange={(event) => setTotpSecret(event.target.value)} placeholder="Base32 TOTP secret" />
+            <button className="refresh-btn" type="submit" disabled={tokenSaving || !totpClientId.trim() || !totpMpin.trim() || !totpSecret.trim()}>
+              {tokenSaving ? 'Connecting…' : 'Set up TOTP'}
+            </button>
+          </div>}
           <div className={`token-feedback ${indstocksAuthState === 'invalid' ? 'error' : ''}`} aria-live="polite">
-            {tokenMessage || 'Stored locally in .env.local; the token is never saved in browser storage.'}
+            {tokenMessage || (authMode === 'totp'
+              ? `Credentials are sent only to this local API and saved in .env.local (file permissions 600). ${totpConfigured ? 'Automatic generation is already configured; entering new details replaces it.' : 'The TOTP enrollment itself must be completed on the INDstocks website.'}`
+              : 'Stored locally in .env.local; the token is never saved in browser storage.')}
+          </div>
+          <div className="token-mode-actions">
+            <button className="token-secondary-btn" type="button" onClick={() => { setAuthMode(authMode === 'manual' ? 'totp' : 'manual'); setTokenMessage('') }}>
+              {authMode === 'manual' ? (totpConfigured ? 'Update automatic token setup' : 'Set up TOTP for automatic tokens') : 'Use a pasted access token'}
+            </button>
+            <button className="token-secondary-btn" type="button" onClick={() => setShowTokenSettings(false)}>Close</button>
           </div>
         </form>
       )}
@@ -452,7 +626,24 @@ export function PositioningTab() {
       <div className="replay-bar">
         <div className="replay-heading">
           <span className="replay-label">{isNseEod ? 'EOD session' : 'Replay session'}</span>
-          <span className="replay-time">{replayTime}</span>
+          {!isNseEod ? <label className="replay-time-control"><span>Go to</span><input
+            className="replay-time-picker"
+            aria-label="Select replay time"
+            type="text"
+            inputMode="numeric"
+            maxLength={5}
+            placeholder="HH:MM"
+            value={manualReplayTime}
+            disabled={!liveReplayEnabled}
+            onChange={(event) => setManualReplayTime(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && replayTimeIsValid) {
+                event.preventDefault()
+                selectReplayTime(manualReplayTime)
+              }
+            }}
+            title={`Enter a time between 09:15 and ${replayEnd}`}
+          /><button type="button" className="replay-time-submit" disabled={!liveReplayEnabled || !replayTimeIsValid} onClick={() => selectReplayTime(manualReplayTime)}>Go</button></label> : <span className="replay-time">{replayTime}</span>}
         </div>
         {!useMock && sessionDays.length > 1 && (
           <select
@@ -481,6 +672,14 @@ export function PositioningTab() {
         >
           {isPlaying ? 'Ⅱ' : '▶'}
         </button>
+        <button
+          className="replay-step"
+          type="button"
+          aria-label="Step replay back one minute"
+          title="Step back one minute"
+          disabled={!liveReplayEnabled || isNseEod || (useMock ? replayProgress <= 0 : replayIndex <= 0)}
+          onClick={() => stepReplayMinute(-1)}
+        >−1m</button>
         <input
           aria-label="Replay time"
           type="range"
@@ -494,6 +693,14 @@ export function PositioningTab() {
             setReplayProgress(Number(event.target.value))
           }}
         />
+        <button
+          className="replay-step"
+          type="button"
+          aria-label="Step replay forward one minute"
+          title="Step forward one minute"
+          disabled={!liveReplayEnabled || isNseEod || (useMock ? replayProgress >= 1 : replayIndex >= sessionSnapshots.length - 1)}
+          onClick={() => stepReplayMinute(1)}
+        >+1m</button>
         <span className="replay-end">{replayEnd}</span>
         {!useMock && <span className="replay-note">{isNseEod ? `${sessionSnapshots.length} NSE EOD snapshot${sessionSnapshots.length === 1 ? '' : 's'}` : sessionSnapshots.length > 1 ? `${sessionSnapshots.length} saved snapshots` : 'Backend recorder runs until 15:40 IST on trading days'}</span>}
       </div>
@@ -503,6 +710,7 @@ export function PositioningTab() {
         {!useMock && latestSessionSnapshot && <>
           <span>Latest capture {indiaTime(latestSessionSnapshot.at)} IST</span>
           <span>{new Set(latestSessionSnapshot.legs.map(({ strike }) => strike)).size} strikes · {latestSessionSnapshot.legs.length} legs</span>
+          {selectedExpiry && <span className={expiryRolled ? 'expiry-rollover' : ''}>{expiryRolled ? 'Expiry rollover' : 'Expiry'} · {selectedExpiry}{expiryRolled ? ` (previous ${previousSessionExpiry})` : ''}</span>}
         </>}
         {displaySnapshot && <span>{hasComparisonBaseline ? `${displaySnapshot.summary.readPct}% of ΔOI classified` : 'Comparison baseline not available'}</span>}
         {isRollingWindow && selectedLiveSnapshot && <span>{rollingMatchedLegs}/{selectedLiveSnapshot.legs.length} option legs matched to window baseline</span>}
@@ -527,7 +735,7 @@ export function PositioningTab() {
             disabled={!previousCloseAvailable}
             title={previousCloseAvailable ? 'Compare with INDstocks previous close OI and premium' : 'Previous-close values are not present in these saved snapshots'}
           >Previous close</button>
-          {([5, 15, 30] as const).map((minutes) => {
+          {([1, 5, 15, 30] as const).map((minutes) => {
             const windowKey = `last_${minutes}m` as const
             const available = Boolean(rollingBaselines[minutes] && selectedLiveSnapshot?.legs.some((leg) =>
               rollingBaselines[minutes]?.legs.some((base) => base.strike === leg.strike && base.optionType === leg.optionType)
@@ -555,13 +763,16 @@ export function PositioningTab() {
       )}
 
       {!useMock && !isNseEod && sessionSnapshots.length > 1 && (
-        <CollapsiblePanel title="Positioning signal research" storageKey="signal-research"><SignalResearchPanel snapshots={sessionSnapshots} activeIndex={replayIndex} /></CollapsiblePanel>
+        <CollapsiblePanel title="Positioning signal research" storageKey="signal-research"><SignalResearchPanel snapshots={sessionSnapshots} activeIndex={replayIndex} symbol={INSTRUMENT_LABELS[activeSymbol]} /></CollapsiblePanel>
       )}
 
       {!useMock && !isNseEod && sessionSnapshots.length > 1 && (
         <CollapsiblePanel title="Positioning timeline" storageKey="timeline"><PositioningTimeline
           snapshots={sessionSnapshots}
           activeIndex={replayIndex}
+          symbol={INSTRUMENT_LABELS[activeSymbol]}
+          selectedWindow={comparisonWindow}
+          onSelectWindow={setComparisonWindow}
           onSelectIndex={(index) => {
             setIsPlaying(false)
             setReplayProgress(index / (sessionSnapshots.length - 1))
@@ -619,7 +830,7 @@ export function PositioningTab() {
             </div></CollapsiblePanel>
           )}
 
-          {!useMock && !isNseEod && <CollapsiblePanel title="Price and positioning confirmation" storageKey="confirmation"><ConfirmationPanel history={sessionSnapshots.slice(0, replayIndex + 1)} /></CollapsiblePanel>}
+          {!useMock && !isNseEod && <CollapsiblePanel title="Price and positioning confirmation" storageKey="confirmation"><ConfirmationPanel history={sessionSnapshots.slice(0, replayIndex + 1)} symbol={INSTRUMENT_LABELS[activeSymbol]} /></CollapsiblePanel>}
 
           <CollapsiblePanel title={view === 'table' ? 'Positioning summary table' : 'Positioning buildup chart'} storageKey="main-visualization">{view === 'table' ? (
             <SummaryTable summary={displaySnapshot.summary} verdict={displaySnapshot.verdict} hasComparisonBaseline={hasComparisonBaseline} />
@@ -660,7 +871,7 @@ export function PositioningTab() {
           )}
           <CollapsiblePanel title="Volatility and gamma context" storageKey="volatility"><VolatilityContext legs={selectedLiveSnapshot?.legs ?? []} spot={displaySnapshot.spot} history={sessionSnapshots.slice(0, replayIndex + 1)} /></CollapsiblePanel>
           <CollapsiblePanel title="Open interest map" storageKey="oi-overview"><OIOverview strikes={displaySnapshot.strikes} spot={displaySnapshot.spot} hasBaseline={hasComparisonBaseline} /></CollapsiblePanel>
-          {!useMock && !isNseEod && selectedSession === today && selectedLiveSnapshot === latestSessionSnapshot && ['fresh', 'delayed'].includes(liveDataState) && <CollapsiblePanel title="Paper-trade journal" storageKey="paper-journal"><PaperJournal spot={displaySnapshot.spot} initiatedDeltaCr={displaySnapshot.summary.initiatedCr} readCoverage={displaySnapshot.summary.readPct} hasBaseline={hasComparisonBaseline} /></CollapsiblePanel>}
+          {!useMock && activeSymbol === 'NIFTY' && !isNseEod && selectedSession === today && selectedLiveSnapshot === latestSessionSnapshot && ['fresh', 'delayed'].includes(liveDataState) && <CollapsiblePanel title="Paper-trade journal" storageKey="paper-journal"><PaperJournal spot={displaySnapshot.spot} initiatedDeltaCr={sinceOpenTradeRead.initiatedCr} readCoverage={sinceOpenTradeRead.readPct} hasBaseline={openingBaselineAvailable} legs={selectedLiveSnapshot.legs} quoteAt={selectedLiveSnapshot.at} /></CollapsiblePanel>}
         </>
       )}
     </div>

@@ -3,6 +3,7 @@ import type { PositioningSnapshot, RawOptionLeg } from '../types/options'
 import { buildPositioningSnapshot } from '../engine/classify'
 import { getMockOptionChain, MOCK_SPOT } from '../api/mock'
 import { fetchIndstocksOptionChain } from '../api/indstocks'
+import { INSTRUMENT_LABELS, isIndexSymbol, isInstrumentSymbol, MULTI_INDEX_CAPTURE_START_DATE, type InstrumentSymbol } from '../types/market'
 
 interface PositioningStore {
   snapshot: PositioningSnapshot | null
@@ -10,25 +11,38 @@ interface PositioningStore {
   loading: boolean
   error: string | null
   useMock: boolean
+  activeSymbol: InstrumentSymbol
   lastRefreshed: Date | null
 
-  load: () => Promise<void>
+  load: (symbol?: InstrumentSymbol) => Promise<void>
   setUseMock: (v: boolean) => void
+  setActiveSymbol: (symbol: InstrumentSymbol) => void
 }
 
 export interface RecordedQuoteSnapshot {
   at: string
   spot: number
   legs: RawOptionLeg[]
+  expiry?: string
   source?: 'indstocks' | 'nse_eod'
+  symbol?: InstrumentSymbol
 }
 
-async function getBackendArchive(): Promise<RecordedQuoteSnapshot[]> {
+async function getBackendArchive(symbol: InstrumentSymbol, since?: string): Promise<RecordedQuoteSnapshot[]> {
   await migrateLegacyArchive()
-  const response = await fetch('/api/positioning/snapshots')
+  const query = new URLSearchParams({ symbol })
+  if (since) query.set('since', since)
+  const response = await fetch(`/api/positioning/snapshots?${query}`)
   if (!response.ok) throw new Error('Could not load the backend positioning archive.')
   const body = await response.json() as { snapshots: RecordedQuoteSnapshot[] }
-  return body.snapshots
+  // Before multi-index capture was added, unlabelled archive rows were NIFTY.
+  // On the rollout day onward, the old timestamp-only database can contain mixed
+  // indices, so only explicitly tagged rows are safe to show.
+  return body.snapshots.filter((snapshot) => {
+    if (snapshot.symbol) return snapshot.symbol === symbol
+    const sessionDate = new Date(snapshot.at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    return symbol === 'NIFTY' && sessionDate < MULTI_INDEX_CAPTURE_START_DATE
+  })
 }
 
 async function migrateLegacyArchive(): Promise<void> {
@@ -80,10 +94,11 @@ async function saveBackendSnapshot(snapshot: RecordedQuoteSnapshot): Promise<Rec
     body: JSON.stringify({ snapshots: [snapshot] }),
   })
   if (!response.ok) throw new Error('Could not save the positioning snapshot to the backend database.')
-  return getBackendArchive()
+  return getBackendArchive(snapshot.symbol ?? 'NIFTY')
 }
 
 const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
+let latestLoadId = 0
 
 export const usePositioningStore = create<PositioningStore>((set, get) => ({
   snapshot: null,
@@ -91,15 +106,30 @@ export const usePositioningStore = create<PositioningStore>((set, get) => ({
   loading: false,
   error: null,
   useMock: USE_MOCK,
+  activeSymbol: (() => {
+    const saved = localStorage.getItem('hedgewall:index')
+    return isInstrumentSymbol(saved) ? saved : 'NIFTY'
+  })(),
   lastRefreshed: null,
 
-  setUseMock: (v) => set({ useMock: v, snapshot: null, error: null, lastRefreshed: null }),
+  setUseMock: (v) => {
+    latestLoadId += 1
+    set({ useMock: v, snapshot: null, error: null, loading: false, lastRefreshed: null })
+  },
+  setActiveSymbol: (symbol) => {
+    latestLoadId += 1
+    localStorage.setItem('hedgewall:index', symbol)
+    set({ activeSymbol: symbol, snapshot: null, liveSnapshots: [], error: null, loading: false, lastRefreshed: null })
+  },
 
-  load: async () => {
+  load: async (requestedSymbol) => {
     if (get().loading) return
+    const symbol = requestedSymbol ?? get().activeSymbol
+    const requestId = ++latestLoadId
     set({ loading: true, error: null })
     try {
       let snapshot: PositioningSnapshot
+      let archivedForSymbol: RecordedQuoteSnapshot[] | undefined
 
       if (get().useMock) {
         const legs = getMockOptionChain()
@@ -107,24 +137,35 @@ export const usePositioningStore = create<PositioningStore>((set, get) => ({
       } else {
         const statusResponse = await fetch('/api/auth/status')
         const status = await statusResponse.json() as { provider?: string }
-        let archived = await getBackendArchive()
+        const previous = get().activeSymbol === symbol ? get().liveSnapshots : []
+        const updates = await getBackendArchive(symbol, previous.at(-1)?.at)
+        const byTimestamp = new Map(previous.map((item) => [item.at, item]))
+        for (const item of updates) byTimestamp.set(item.at, item)
+        let archived = [...byTimestamp.values()].sort((a, b) => a.at.localeCompare(b.at))
+        const sessionDate = (at: string) => new Date(at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+        const retainedDays = new Set([...new Set(archived.map(({ at }) => sessionDate(at)))].sort().slice(-5))
+        archived = archived.filter(({ at }) => retainedDays.has(sessionDate(at)))
         if (!archived.length && status.provider === 'indstocks') {
-          const live = await fetchIndstocksOptionChain()
-          archived = await saveBackendSnapshot({ at: new Date().toISOString(), spot: live.spot, legs: live.legs, source: 'indstocks' })
+          if (isIndexSymbol(symbol)) {
+            const live = await fetchIndstocksOptionChain(symbol)
+            archived = await saveBackendSnapshot({ at: new Date().toISOString(), spot: live.spot, legs: live.legs, expiry: live.expiry, source: 'indstocks', symbol })
+          }
         }
         if (!archived.length) {
           throw new Error(status.provider === 'indstocks'
-            ? 'No quote snapshots are stored yet. The backend recorder retries until 15:40 IST on trading days.'
+            ? `No ${INSTRUMENT_LABELS[symbol]} snapshots are stored yet. The recorder will capture this instrument during market hours; refresh after its first snapshot.`
             : 'Import NSE historical CSV files or configure INDSTOCKS_TOKEN in .env.local to load market data.')
         }
-        set({ liveSnapshots: archived })
+        archivedForSymbol = archived
         const latest = archived[archived.length - 1]
-        if (!latest) throw new Error('No quote snapshots are stored yet. The backend recorder retries until 15:40 IST on trading days.')
+        if (!latest) throw new Error(`No ${symbol} snapshots are stored yet. Restart the API server to apply index-specific storage; it will capture supported indexes during market hours.`)
         snapshot = buildPositioningSnapshot(latest.legs, latest.spot)
       }
 
-      set({ snapshot, loading: false, lastRefreshed: new Date() })
+      if (requestId !== latestLoadId) return
+      set({ snapshot, ...(archivedForSymbol ? { liveSnapshots: archivedForSymbol } : {}), loading: false, lastRefreshed: new Date() })
     } catch (e) {
+      if (requestId !== latestLoadId) return
       const responseMessage =
         typeof e === 'object' && e !== null && 'response' in e
           ? ((e as { response?: { status?: number; data?: { message?: string; error?: string } } }).response?.data?.message

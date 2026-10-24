@@ -7,6 +7,7 @@ type Direction = 'bullish' | 'bearish' | 'no_consensus' | 'unavailable'
 interface SignalResearchPanelProps {
   snapshots: RecordedQuoteSnapshot[]
   activeIndex: number
+  symbol?: string
 }
 
 const WINDOW_KEYS: RollingWindowKey[] = ['last_5m', 'last_15m', 'last_30m']
@@ -41,7 +42,7 @@ function formatMove(points: number | null, spotAtSignal: number): string {
   return `${prefix}${points.toFixed(1)} pt (${prefix}${percent.toFixed(2)}%)`
 }
 
-export function SignalResearchPanel({ snapshots, activeIndex }: SignalResearchPanelProps) {
+export function SignalResearchPanel({ snapshots, activeIndex, symbol = 'NIFTY' }: SignalResearchPanelProps) {
   const analysis = useMemo(() => {
     const rolling = snapshots.map((_, index) => getAllRollingWindowReadings(snapshots, index))
     const consensus = rolling.map(inferConsensus)
@@ -125,7 +126,7 @@ export function SignalResearchPanel({ snapshots, activeIndex }: SignalResearchPa
       </div>
       <details className="followthrough-details">
         <summary>Historical follow-through · next 5 / 15 / 30 min ({analysis.events.length} consensus changes)</summary>
-        <p className="followthrough-note">Research view: each row is the first capture with at least 2 of 3 rolling windows in agreement. Values show NIFTY spot movement after that capture, not option P&amp;L. Pending horizons and gaps are left blank.</p>
+        <p className="followthrough-note">Research view: each row is the first capture with at least 2 of 3 rolling windows in agreement. Values show {symbol} spot movement after that capture, not option P&amp;L. Pending horizons and gaps are left blank.</p>
         {tableEvents.length === 0 ? <div className="followthrough-empty">No bullish or bearish 2-of-3 consensus changes in this session yet.</div> : (
           <div className="followthrough-table-wrap">
             <table className="followthrough-table">

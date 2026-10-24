@@ -1,19 +1,23 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { RecordedQuoteSnapshot } from '../../store/positioningStore'
 import { buildPositioningSnapshot } from '../../engine/classify'
+import type { PositioningComparisonWindow } from './TimeframeOverview'
 
-type WindowChoice = 'open' | 'previous_close' | 'last_5m' | 'last_15m' | 'last_30m'
 type Sentiment = 'bullish' | 'bearish' | 'neutral' | 'unavailable'
 
 interface PositioningTimelineProps {
   snapshots: RecordedQuoteSnapshot[]
   activeIndex: number
   onSelectIndex: (index: number) => void
+  selectedWindow: PositioningComparisonWindow
+  onSelectWindow: (window: PositioningComparisonWindow) => void
+  symbol?: string
 }
 
-const WINDOWS: { key: WindowChoice; label: string; minutes: number }[] = [
+const WINDOWS: { key: PositioningComparisonWindow; label: string; minutes: number }[] = [
   { key: 'open', label: 'Since open', minutes: 0 },
   { key: 'previous_close', label: 'Previous close', minutes: 0 },
+  { key: 'last_1m', label: '1 min', minutes: 1 },
   { key: 'last_5m', label: '5 min', minutes: 5 },
   { key: 'last_15m', label: '15 min', minutes: 15 },
   { key: 'last_30m', label: '30 min', minutes: 30 },
@@ -37,8 +41,20 @@ function isOpeningCapture(at: string): boolean {
   return time >= '09:15' && time <= '09:20'
 }
 
-export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: PositioningTimelineProps) {
-  const [windowChoice, setWindowChoice] = useState<WindowChoice>('last_5m')
+function initiatedSinceOpen(snapshot: RecordedQuoteSnapshot, opening: RecordedQuoteSnapshot | null): number | null {
+  if (!opening || Date.parse(snapshot.at) < Date.parse(opening.at)) return null
+  const openingLegs = new Map(opening.legs.map((leg) => [`${leg.strike}:${leg.optionType}`, leg]))
+  let matched = 0
+  const legs = snapshot.legs.map((leg) => {
+    const base = openingLegs.get(`${leg.strike}:${leg.optionType}`)
+    if (!base) return { ...leg, comparisonAvailable: false }
+    matched += 1
+    return { ...leg, prevOi: base.oi, prevLtp: base.ltp, comparisonAvailable: true }
+  })
+  return matched ? buildPositioningSnapshot(legs, snapshot.spot).summary.initiatedCr : null
+}
+
+export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex, selectedWindow: windowChoice, onSelectWindow, symbol = 'NIFTY' }: PositioningTimelineProps) {
   const selectedWindow = WINDOWS.find(({ key }) => key === windowChoice)!
 
   const points = useMemo(() => {
@@ -46,6 +62,7 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
     const openingSnapshot = openingIndex >= 0 ? snapshots[openingIndex] : null
     return snapshots.map((snapshot, index) => {
     const currentTime = Date.parse(snapshot.at)
+    const sinceOpenInitiatedCr = initiatedSinceOpen(snapshot, openingSnapshot)
     let baseline = null as RecordedQuoteSnapshot | null
     let useStoredPreviousClose = false
 
@@ -53,7 +70,7 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
       useStoredPreviousClose = true
     } else if (windowChoice === 'open') {
       if (!openingSnapshot || currentTime < Date.parse(openingSnapshot.at)) {
-        return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, readPct: 0 }
+        return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, sinceOpenInitiatedCr, readPct: 0 }
       }
       baseline = openingSnapshot
     } else {
@@ -69,7 +86,7 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
         } else high = mid - 1
       }
       if (baselineIndex < 0 || target - Date.parse(snapshots[baselineIndex].at) > 2 * 60_000) {
-        return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, readPct: 0 }
+        return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, sinceOpenInitiatedCr, readPct: 0 }
       }
       baseline = snapshots[baselineIndex]
     }
@@ -87,13 +104,14 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
       matched += 1
       return { ...leg, prevOi: old.oi, prevLtp: old.ltp, comparisonAvailable: true }
     })
-    if (!matched) return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, readPct: 0 }
+    if (!matched) return { index, at: snapshot.at, verdict: 'unavailable' as Sentiment, initiatedCr: null as number | null, sinceOpenInitiatedCr, readPct: 0 }
     const result = buildPositioningSnapshot(legs, snapshot.spot)
     return {
       index,
       at: snapshot.at,
       verdict: result.verdict as Sentiment,
       initiatedCr: result.summary.initiatedCr,
+      sinceOpenInitiatedCr,
       readPct: result.summary.readPct,
     }
   })
@@ -112,10 +130,18 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
   const plotBottom = 66
   const spotTop = 104
   const spotBottom = 143
+  const deltaTop = 163
+  const deltaBottom = 203
+  const chartHeight = 236
   const spotValues = snapshots.map(({ spot }) => spot)
   const spotMin = Math.min(...spotValues)
   const spotMax = Math.max(...spotValues)
   const spotRange = Math.max(1, spotMax - spotMin)
+  const initiatedValues = points.flatMap(({ sinceOpenInitiatedCr }) => sinceOpenInitiatedCr === null ? [] : [sinceOpenInitiatedCr])
+  const initiatedMin = Math.min(0, ...initiatedValues)
+  const initiatedMax = Math.max(0, ...initiatedValues)
+  const initiatedPad = Math.max((initiatedMax - initiatedMin) * 0.08, 1)
+  const yForInitiated = (value: number) => deltaTop + (initiatedMax + initiatedPad - value) / (initiatedMax - initiatedMin + initiatedPad * 2) * (deltaBottom - deltaTop)
   const yFor: Record<Sentiment, number> = { bullish: 20, neutral: 40, bearish: 60, unavailable: 74 }
   const xFor = (at: string) => plotLeft + ((Date.parse(at) - firstAt) / range) * plotWidth
   const yForSpot = (spot: number) => spotTop + ((spotMax - spot) / spotRange) * (spotBottom - spotTop)
@@ -139,26 +165,31 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
           <p>How the inferred direction changed during this session</p>
         </div>
         <div className="timeline-window-control" role="group" aria-label="Timeline comparison window">
-          {WINDOWS.map(({ key, label }) => <button key={key} className={windowChoice === key ? 'active' : ''} onClick={() => setWindowChoice(key)}>{label}</button>)}
+          {WINDOWS.map(({ key, label }) => <button key={key} className={windowChoice === key ? 'active' : ''} onClick={() => onSelectWindow(key)}>{label}</button>)}
         </div>
       </div>
       <div className="timeline-current" aria-live="polite">
         <span className={`timeline-current-dot ${active?.verdict ?? 'unavailable'}`} />
         <strong>{active?.verdict === 'unavailable' ? 'No reading' : active?.verdict}</strong>
         <span>{active ? timeLabel(active.at) : '—'} IST</span>
-        {snapshots[Math.min(activeIndex, snapshots.length - 1)] && <span>NIFTY {snapshots[Math.min(activeIndex, snapshots.length - 1)].spot.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>}
+        {snapshots[Math.min(activeIndex, snapshots.length - 1)] && <span>{symbol} {snapshots[Math.min(activeIndex, snapshots.length - 1)].spot.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>}
         {active?.initiatedCr !== null && active?.initiatedCr !== undefined && <span>{active.initiatedCr > 0 ? '+' : ''}{active.initiatedCr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr · {active.readPct}% classified</span>}
       </div>
       <div className="timeline-chart-wrap">
-        <div className="timeline-chart-labels"><span>Bullish</span><span>Neutral</span><span>Bearish</span><span>No reading</span><span>NIFTY spot</span></div>
-        <svg className="timeline-chart" viewBox={`0 0 ${width} 176`} role="img" aria-label={`${selectedWindow.label} positioning verdict and NIFTY spot timeline`}>
+        <div className="timeline-chart-labels"><span>Bullish</span><span>Neutral</span><span>Bearish</span><span>No reading</span><span>{symbol} spot</span><span>Since-open Δ (Cr)</span></div>
+        <svg className="timeline-chart" viewBox={`0 0 ${width} ${chartHeight}`} role="img" aria-label={`${selectedWindow.label} positioning verdict, ${symbol} spot, and since-open initiated delta timeline`}>
           {[20, 40, 60, 74].map((y, index) => <line key={y} x1={plotLeft} x2={plotRight} y1={y} y2={y} className={`timeline-guide guide-${index}`} />)}
-          {gapRegions.map((gap, index) => <g key={index}><rect x={gap.x} y={plotTop} width={gap.width} height={plotBottom - plotTop + 16} className="timeline-gap" /><rect x={gap.x} y={spotTop} width={gap.width} height={spotBottom - spotTop} className="timeline-gap"><title>{gap.title}</title></rect></g>)}
+          {gapRegions.map((gap, index) => <g key={index}><rect x={gap.x} y={plotTop} width={gap.width} height={plotBottom - plotTop + 16} className="timeline-gap" /><rect x={gap.x} y={spotTop} width={gap.width} height={spotBottom - spotTop} className="timeline-gap" /><rect x={gap.x} y={deltaTop} width={gap.width} height={deltaBottom - deltaTop} className="timeline-gap"><title>{gap.title}</title></rect></g>)}
           <line x1={plotLeft} x2={plotRight} y1="94" y2="94" className="timeline-spot-divider" />
           <line x1={plotLeft} x2={plotRight} y1={spotTop} y2={spotTop} className="timeline-spot-guide" />
           <line x1={plotLeft} x2={plotRight} y1={spotBottom} y2={spotBottom} className="timeline-spot-guide" />
+          <line x1={plotLeft} x2={plotRight} y1={deltaTop} y2={deltaTop} className="timeline-delta-guide" />
+          <line x1={plotLeft} x2={plotRight} y1={deltaBottom} y2={deltaBottom} className="timeline-delta-guide" />
+          <line x1={plotLeft} x2={plotRight} y1={yForInitiated(0)} y2={yForInitiated(0)} className="timeline-delta-zero" />
           <text x={plotRight + 8} y={spotTop + 3} className="timeline-spot-range-label">{spotMax.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
           <text x={plotRight + 8} y={spotBottom + 3} className="timeline-spot-range-label">{spotMin.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
+          <text x={plotRight + 8} y={deltaTop + 3} className="timeline-delta-range-label">{(initiatedMax + initiatedPad).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
+          <text x={plotRight + 8} y={deltaBottom + 3} className="timeline-delta-range-label">{(initiatedMin - initiatedPad).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
           {points.slice(1).map((point, index) => {
             const previous = points[index]
             const gap = Date.parse(point.at) - Date.parse(previous.at) > 150_000
@@ -170,6 +201,12 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
             if (Date.parse(point.at) - Date.parse(previous.at) > 150_000) return null
             return <line key={`spot-${index}`} x1={xFor(previous.at)} x2={xFor(point.at)} y1={yForSpot(previous.spot)} y2={yForSpot(point.spot)} className="timeline-spot-segment" />
           })}
+          {points.slice(1).map((point, index) => {
+            const previous = points[index]
+            if (Date.parse(point.at) - Date.parse(previous.at) > 150_000 || point.sinceOpenInitiatedCr === null || previous.sinceOpenInitiatedCr === null) return null
+            return <line key={`initiated-${point.index}`} x1={xFor(previous.at)} x2={xFor(point.at)} y1={yForInitiated(previous.sinceOpenInitiatedCr)} y2={yForInitiated(point.sinceOpenInitiatedCr)} className="timeline-delta-segment" />
+          })}
+          {points.map((point) => point.sinceOpenInitiatedCr === null ? null : <circle key={`initiated-point-${point.index}`} cx={xFor(point.at)} cy={yForInitiated(point.sinceOpenInitiatedCr)} r={point.index === activeIndex ? 3.4 : 1.8} className="timeline-delta-point"><title>{timeLabel(point.at)} · since-open initiated delta {point.sinceOpenInitiatedCr > 0 ? '+' : ''}{point.sinceOpenInitiatedCr.toFixed(0)} Cr</title></circle>)}
           {points.map((point) => <circle
             key={point.index}
             cx={xFor(point.at)}
@@ -184,10 +221,11 @@ export function PositioningTimeline({ snapshots, activeIndex, onSelectIndex }: P
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') onSelectIndex(point.index) }}
           ><title>{timeLabel(point.at)} · {point.verdict}{point.initiatedCr === null ? '' : ` · ${point.initiatedCr.toFixed(0)} Cr · ${point.readPct}% classified`}</title></circle>)}
           {active && <>
-            <line x1={xFor(active.at)} x2={xFor(active.at)} y1="8" y2="148" className="timeline-cursor" />
+            <line x1={xFor(active.at)} x2={xFor(active.at)} y1="8" y2={deltaBottom + 8} className="timeline-cursor" />
             <circle cx={xFor(active.at)} cy={yForSpot(snapshots[Math.min(activeIndex, snapshots.length - 1)].spot)} r="3.5" className="timeline-spot-active" />
+            {active.sinceOpenInitiatedCr !== null && <circle cx={xFor(active.at)} cy={yForInitiated(active.sinceOpenInitiatedCr)} r="4" className="timeline-delta-active" />}
           </>}
-          {ticks.map((tick, index) => <g key={index}><line x1={tick.x} x2={tick.x} y1="157" y2="160" className="timeline-axis-tick" /><text x={tick.x} y="172" textAnchor={index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle'} className="timeline-axis-label">{tick.label}</text></g>)}
+          {ticks.map((tick, index) => <g key={index}><line x1={tick.x} x2={tick.x} y1="217" y2="220" className="timeline-axis-tick" /><text x={tick.x} y="232" textAnchor={index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle'} className="timeline-axis-label">{tick.label}</text></g>)}
         </svg>
       </div>
       <div className="timeline-footnote">Select a point to move replay to that capture. {windowChoice === 'open' ? 'Since-open readings require a saved 09:15–09:20 baseline.' : windowChoice === 'previous_close' ? 'Previous-close readings use the broker’s previous-close OI and premium.' : 'Gray gaps mark periods without a nearby comparison baseline.'} Signals are inferred from OI and premium changes.</div>
