@@ -11,7 +11,7 @@ import { isNseTradingDay } from '../src/utils/nseCalendar.js'
 import { isInstrumentSymbol, MULTI_INDEX_CAPTURE_START_DATE, type InstrumentSymbol } from '../src/types/market.js'
 
 const RETAINED_TRADING_SESSIONS = 5
-const OI_WALL_HISTORY_CACHE_VERSION = 4
+const OI_WALL_HISTORY_CACHE_VERSION = 5
 
 export interface StoredQuoteSnapshot {
   at: string
@@ -351,8 +351,8 @@ export function recordOneWaySetupObservation(sessionDate: string, candidate: One
       spot = ?, net_delta_since_open_cr = ?, net_delta_15m_cr = ?, net_delta_5m_cr = ?, one_way_pct = ?,
       aligned_intervals = ?, measured_intervals = ? WHERE event_key = ?`)
       .run(candidate.at, candidate.spot, candidate.netDeltaSinceOpenCr, candidate.netDelta15mCr, candidate.netDelta5mCr,
-        candidate.oneWayPct, candidate.alignedIntervals, candidate.measuredIntervals, previous.event_key)
-    const updated = db.prepare('SELECT * FROM one_way_setup_events WHERE event_key = ?').get(previous.event_key) as Record<string, unknown>
+        candidate.oneWayPct, candidate.alignedIntervals, candidate.measuredIntervals, String(previous.event_key))
+    const updated = db.prepare('SELECT * FROM one_way_setup_events WHERE event_key = ?').get(String(previous.event_key)) as Record<string, unknown>
     return { event: mapOneWaySetupEvent(updated), created: false }
   }
 

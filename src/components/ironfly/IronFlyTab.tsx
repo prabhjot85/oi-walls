@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { isNseTradingDay } from '../../utils/nseCalendar'
 import type { IronFlyLeg, IronFlyRoll, IronFlySettings, IronFlyState, IronFlyTrade } from '../../types/ironfly'
 import './ironfly.css'
@@ -90,7 +90,6 @@ function nearestByDelta(legs: OptionLeg[], side: Side, target: number, predicate
 }
 
 type EntrySetup = { spot: number; expiry: string; lotSize: number; positions: Array<{ role: 'short' | 'wing'; leg: OptionLeg }>; netCredit: number; estimatedMaxLoss: number }
-type PendingAction = { key: string; title: string; detail: string }
 
 function buildEntrySetup(chain: Chain | null, wingDelta: number): EntrySetup | null {
   if (!chain || !chain.lotSize || !Number.isFinite(chain.spot) || chain.spot <= 0) return null
@@ -251,22 +250,9 @@ export function IronFlyTab() {
   }, [trade, chain, settings.triggerDelta, settings.targetDelta])
 
   const entrySetup = useMemo(() => !trade ? buildEntrySetup(chain, settings.wingDelta) : null, [trade, chain, settings.wingDelta])
-  const marketIsOpen = isMarketOpenNow()
-  const istToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-  const entryAlertKey = entrySetup ? `${istToday}:${entrySetup.expiry}` : ''
-
   const activeExpiryDays = trade ? Math.ceil((Date.parse(`${trade.expiry}T00:00:00+05:30`) - Date.now()) / 86_400_000) : expiry ? Math.ceil((Date.parse(`${expiry}T00:00:00+05:30`) - Date.now()) / 86_400_000) : null
   const autoExit = activeExpiryDays !== null && Boolean(trade) && activeExpiryDays <= settings.exitDaysBefore
   const profitReady = Boolean(trade) && settings.profitTarget > 0 && pnl >= settings.profitTarget
-  const freshMarketQuote = marketIsOpen && Boolean(lastUpdated) && Date.now() - Date.parse(lastUpdated) <= 90_000
-  const pendingActions = useMemo(() => {
-    const items: PendingAction[] = []
-    if (freshMarketQuote && !trade && entrySetup) items.push({ key: `entry:${entryAlertKey}`, title: 'Review Iron Fly entry candidate', detail: `Expiry ${entrySetup.expiry} · ATM ${entrySetup.positions[0].leg.strike} straddle and fixed wings near ${fmt(settings.wingDelta)}Δ.` })
-    if (freshMarketQuote) for (const signal of suggestedRolls) items.push({ key: `roll:${signal.short.id}`, title: `${signal.short.optionType} short-leg roll`, detail: `${signal.short.strike} ${signal.short.optionType} delta is ${fmt(absDelta(signal.quote))}; review the ${signal.candidate.strike} re-entry.` })
-    if (freshMarketQuote && autoExit && trade) items.push({ key: `expiry:${trade.expiry}`, title: 'Expiry exit window', detail: `${activeExpiryDays} day(s) to expiry; configured exit threshold is ${settings.exitDaysBefore} day(s).` })
-    if (freshMarketQuote && profitReady) items.push({ key: `profit:${trade?.startedAt}:${settings.profitTarget}`, title: 'Profit threshold reached', detail: `Tracked P&L ${money(pnl)} has reached the configured ${money(settings.profitTarget)} alert.` })
-    return items
-  }, [trade, entrySetup, entryAlertKey, settings.wingDelta, settings.exitDaysBefore, settings.profitTarget, suggestedRolls, autoExit, activeExpiryDays, profitReady, pnl, freshMarketQuote])
 
   useEffect(() => {
     if (settings.adjustmentMode !== 'automatic' || !suggestedRolls.length || trade?.mode !== 'paper') return

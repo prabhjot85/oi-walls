@@ -11,15 +11,26 @@ import type {
 // ─── Classify a single leg ────────────────────────────────────────────────────
 
 export function classifyLeg(leg: RawOptionLeg): ClassifiedLeg {
-  const deltaOi = leg.oi - leg.prevOi
-  const deltaPremium = leg.ltp - leg.prevLtp
+  const validOi = Number.isFinite(leg.oi) && Number.isFinite(leg.prevOi)
+  const validPrices = Number.isFinite(leg.ltp) && Number.isFinite(leg.prevLtp)
+  const validDelta = Number.isFinite(leg.delta) && Math.abs(leg.delta) <= 1.05
+  const deltaOi = validOi ? leg.oi - leg.prevOi : 0
+  const rawDeltaPremium = validPrices ? leg.ltp - leg.prevLtp : 0
+  const deltaPremium = Math.abs(rawDeltaPremium) < 1e-6 ? 0 : rawDeltaPremium
 
   let oiClass: OIClass = 'no_change'
   if (deltaOi === 0) {
     oiClass = 'no_change'
-  } else if (leg.comparisonAvailable === false || leg.comparisonAvailable === undefined || deltaPremium === 0) {
-    // No comparison baseline or no premium movement means buyer/seller intent
-    // cannot be inferred. Keep the OI change in Flow, but exclude it from Initiated.
+  } else if (
+    leg.comparisonAvailable === false
+    || leg.comparisonAvailable === undefined
+    || !validPrices
+    || !validDelta
+    || deltaPremium === 0
+  ) {
+    // No comparison baseline, invalid Greeks, or no spot-adjusted premium movement
+    // means buyer/seller intent cannot be inferred. Keep OI change in Flow,
+    // but exclude it from Initiated.
     oiClass = 'unclassified'
   } else if (deltaOi > 0 && deltaPremium >= 0) {
     oiClass = 'long_buildup'
@@ -68,11 +79,17 @@ export function classifyLeg(leg: RawOptionLeg): ClassifiedLeg {
 
 const CR = 1e7 // 1 crore
 
+function isValidDeltaAndSpot(delta: number, spot: number): boolean {
+  return Number.isFinite(delta) && Math.abs(delta) <= 1.05 && Number.isFinite(spot) && spot > 0
+}
+
 function stateCr(leg: RawOptionLeg, spot: number): number {
+  if (!Number.isFinite(leg.oi) || leg.oi <= 0 || !isValidDeltaAndSpot(leg.delta, spot)) return 0
   return (leg.oi * Math.abs(leg.delta) * spot) / CR
 }
 
 function flowCr(leg: ClassifiedLeg, spot: number): number {
+  if (!Number.isFinite(leg.deltaOi) || leg.deltaOi === 0 || !isValidDeltaAndSpot(leg.delta, spot)) return 0
   return (Math.abs(leg.deltaOi) * Math.abs(leg.delta) * spot) / CR
 }
 
@@ -150,15 +167,16 @@ export function computeSummary(
   let totalDeltaOiShares = 0
 
   for (const leg of legs) {
-    const abs = Math.abs(leg.delta)
-    const absDeltaOi = Math.abs(leg.deltaOi)
+    const absDeltaOi = Number.isFinite(leg.deltaOi) ? Math.abs(leg.deltaOi) : 0
+    const sc = stateCr(leg, spot)
+    const fc = flowCr(leg, spot)
 
     if (leg.optionType === 'CE') {
-      stateCrTotal += (leg.oi * abs * spot) / CR
-      flowCrTotal += (absDeltaOi * abs * spot) / CR
+      stateCrTotal += sc
+      flowCrTotal += fc
     } else {
-      stateCrTotal -= (leg.oi * abs * spot) / CR
-      flowCrTotal -= (absDeltaOi * abs * spot) / CR
+      stateCrTotal -= sc
+      flowCrTotal -= fc
     }
 
     const ic = initiatedCr(leg, spot)

@@ -107,7 +107,7 @@ describe('positioningRecorder - Data Transformation Logic', () => {
       }
 
       const legs = []
-      for (const [strikeText, pair] of Object.entries(apiResponse.strikes)) {
+      for (const [strikeText, pair] of Object.entries(apiResponse.strikes) as Array<[string, { ce?: typeof apiResponse.strikes['20000']['pe']; pe?: typeof apiResponse.strikes['20000']['pe'] }]>) {
         const strike = Number(strikeText)
         for (const [optionType, leg] of [['CE', pair.ce], ['PE', pair.pe]] as const) {
           if (!leg) continue
@@ -145,7 +145,7 @@ describe('positioningRecorder - Data Transformation Logic', () => {
       }
 
       const legs = []
-      for (const [strikeText, pair] of Object.entries(apiResponse.strikes)) {
+      for (const [strikeText, pair] of Object.entries(apiResponse.strikes) as Array<[string, { ce?: typeof apiResponse.strikes['20000']['ce']; pe?: typeof apiResponse.strikes['20000']['ce'] }]>) {
         const strike = Number(strikeText)
         for (const [optionType, leg] of [['CE', pair.ce], ['PE', pair.pe]] as const) {
           if (!leg) continue
@@ -181,7 +181,8 @@ describe('positioningRecorder - Data Transformation Logic', () => {
       }
 
       const legs = []
-      for (const [strikeText, pair] of Object.entries(apiResponse.strikes)) {
+      type SparseLeg = { last_price: number; oi: number; previous_oi?: number; previous_close_price?: number; greeks: { delta: number } }
+      for (const [strikeText, pair] of Object.entries(apiResponse.strikes) as Array<[string, { ce?: SparseLeg; pe?: SparseLeg }]>) {
         const strike = Number(strikeText)
         for (const [optionType, leg] of [['CE', pair.ce], ['PE', pair.pe]] as const) {
           if (!leg) continue
@@ -222,7 +223,8 @@ describe('positioningRecorder - Data Transformation Logic', () => {
       }
 
       const legs = []
-      for (const [strikeText, pair] of Object.entries(apiResponse.strikes)) {
+      type RichLeg = { last_price: number; previous_close_price: number; oi: number; previous_oi: number; greeks: { delta: number; gamma?: number }; iv?: number; volume?: number; top_bid_price?: number; top_ask_price?: number }
+      for (const [strikeText, pair] of Object.entries(apiResponse.strikes) as Array<[string, { ce?: RichLeg; pe?: RichLeg }]>) {
         const strike = Number(strikeText)
         for (const [optionType, leg] of [['CE', pair.ce], ['PE', pair.pe]] as const) {
           if (!leg) continue

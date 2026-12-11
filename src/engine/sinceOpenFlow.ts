@@ -46,17 +46,37 @@ function copyReading(reading: SinceOpenFlowSnapshot): SinceOpenFlowSnapshot {
   return { ...reading, byStrike: new Map(reading.byStrike), byShortBuildup: new Map(reading.byShortBuildup), byQuadrant: new Map([...reading.byQuadrant].map(([key, value]) => [key, { ...value }])) }
 }
 
-/** Apply the original OI plus premium-change classifier to two chain captures. */
+function signedOptionDelta(delta: number, optionType: 'CE' | 'PE'): number | null {
+  if (!Number.isFinite(delta) || Math.abs(delta) > 1.05) return null
+  return optionType === 'CE' ? Math.abs(delta) : -Math.abs(delta)
+}
+
+/**
+ * Apply the OI plus spot-adjusted premium-change classifier to two chain captures.
+ * Adjusts the baseline LTP by midpoint option delta × spot move so mechanical
+ * underlying price movements do not masquerade as aggressive buying or writing.
+ */
 export function buildPremiumBasedPositioningSnapshot(current: SinceOpenFrame, baseline: SinceOpenFrame): PositioningSnapshot {
   const oldLegs = new Map(baseline.legs.map((leg) => [`${leg.strike}:${leg.optionType}`, leg]))
+  const spotChange = Number.isFinite(current.spot) && Number.isFinite(baseline.spot) && current.spot > 0 && baseline.spot > 0
+    ? current.spot - baseline.spot
+    : 0
   const legs = current.legs.map((leg) => {
     const old = oldLegs.get(`${leg.strike}:${leg.optionType}`)
     if (!old) return { ...leg, comparisonAvailable: false }
+    const currentDelta = signedOptionDelta(leg.delta, leg.optionType)
+    const oldDelta = signedOptionDelta(old.delta, old.optionType)
+    const effectiveDelta = currentDelta !== null && oldDelta !== null
+      ? (currentDelta + oldDelta) / 2
+      : (currentDelta ?? oldDelta ?? 0)
+    const comparable = Number.isFinite(leg.oi) && Number.isFinite(old.oi)
+      && Number.isFinite(leg.ltp) && Number.isFinite(old.ltp)
+    const expectedPrevLtp = comparable ? old.ltp + effectiveDelta * spotChange : old.ltp
     return {
       ...leg,
       prevOi: old.oi,
-      prevLtp: old.ltp,
-      comparisonAvailable: true,
+      prevLtp: expectedPrevLtp,
+      comparisonAvailable: comparable,
     }
   })
   return buildPositioningSnapshot(legs, current.spot)

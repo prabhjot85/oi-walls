@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
+    "dev": "tsx server/index.ts",
+    "start": "NODE_ENV=production tsx server/index.ts",
     "dev:ui": "vite",
     "dev:api": "node --watch --import tsx server/index.ts",
     "mcp": "node --import tsx server/mcp.ts",

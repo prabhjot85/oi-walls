@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { classifyLeg } from '../../engine/classify'
 import { INDEX_SYMBOLS, STOCK_SYMBOLS, INSTRUMENT_LABELS, type InstrumentSymbol } from '../../types/market'
 import type { OptionType, RawOptionLeg, OIClass } from '../../types/options'
@@ -21,9 +21,11 @@ type LegMove = {
 }
 
 const MAX_GAP_MS = 2 * 60_000
-const IST = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const IST_OFFSET_MS = 330 * 60_000
 const dateLabel = (day: string) => new Date(`${day}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', weekday: 'short', timeZone: 'Asia/Kolkata' })
-const fmtTime = (at: string) => IST.format(new Date(at))
+const fmtTimeMs = (ms: number) => new Date(ms + IST_OFFSET_MS).toISOString().slice(11, 19)
+const fmtTime = (at: string) => fmtTimeMs(Date.parse(at))
+const istDay = (at: string) => new Date(Date.parse(at) + IST_OFFSET_MS).toISOString().slice(0, 10)
 const fmtShares = (value: number | null) => {
   if (value === null || !Number.isFinite(value)) return '—'
   const abs = Math.abs(value)
@@ -32,8 +34,8 @@ const fmtShares = (value: number | null) => {
 }
 const fmtOi = (value: number | null) => value === null || !Number.isFinite(value) ? '—' : value >= 1_000_000 ? `${(value / 1_000_000).toFixed(2)}M` : value >= 10_000 ? `${(value / 1_000).toFixed(1)}K` : Math.round(value).toLocaleString('en-IN')
 const clockMins = (at: string) => {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(at))
-  return Number(parts.find((part) => part.type === 'hour')?.value ?? 0) * 60 + Number(parts.find((part) => part.type === 'minute')?.value ?? 0)
+  const local = new Date(Date.parse(at) + IST_OFFSET_MS)
+  return local.getUTCHours() * 60 + local.getUTCMinutes()
 }
 const fmtDistance = (value: number) => `${value > 0 ? '+' : ''}${Math.round(value).toLocaleString('en-IN')}`
 const typeLabels: Record<OIClass, string> = {
@@ -42,7 +44,7 @@ const typeLabels: Record<OIClass, string> = {
 }
 
 function sameContract(left: RecordedQuoteSnapshot, right: RecordedQuoteSnapshot) {
-  return left.expiry === right.expiry && new Date(left.at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === new Date(right.at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  return left.expiry === right.expiry && istDay(left.at) === istDay(right.at)
 }
 
 function periodBaseline(snapshots: RecordedQuoteSnapshot[], endIndex: number, period: Period): { index: number; label: string } | null {
@@ -118,7 +120,7 @@ export interface OIBuildsTabProps {
   linkedPeriod?: Period
 }
 
-export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSession, linkedSnapshots, linkedStartAt, linkedEndAt, linkedPeriod }: OIBuildsTabProps) {
+export const OIBuildsTab = memo(function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSession, linkedSnapshots, linkedStartAt, linkedEndAt, linkedPeriod }: OIBuildsTabProps) {
   const [localSymbol, setLocalSymbol] = useState<InstrumentSymbol>('NIFTY')
   const [availableExpiries, setAvailableExpiries] = useState<string[]>([])
   const [localExpiry, setLocalExpiry] = useState('')
@@ -136,13 +138,23 @@ export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSess
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const symbol = linkedSymbol ?? localSymbol
   const session = linkedSession ?? localSession
-  const snapshots = linkedSnapshots ?? localSnapshots
+  const derivedLinkedSnapshots = useMemo(() => {
+    if (!linkedSnapshots) return null
+    return linkedSnapshots
+      .filter((row) => (row.symbol === symbol || (!row.symbol && symbol === 'NIFTY'))
+        && (!session || istDay(row.at) === session)
+        && Number.isFinite(Date.parse(row.at)) && Array.isArray(row.legs))
+      .sort((a, b) => a.at.localeCompare(b.at))
+  }, [linkedSnapshots, symbol, session])
+  const snapshots = derivedLinkedSnapshots ?? localSnapshots
   const selectedAt = linkedSnapshots ? linkedEndAt ?? null : localSelectedAt
   const customStartAt = linkedSnapshots ? linkedStartAt ?? null : localCustomStartAt
   const selectedPeriod = linkedSnapshots ? linkedPeriod ?? period : period
+  const selectedAtRef = useRef(localSelectedAt)
+  selectedAtRef.current = localSelectedAt
 
   const refresh = useCallback(async () => {
-    if (!active || document.visibilityState !== 'visible') return
+    if (!active || linkedSnapshots || document.visibilityState !== 'visible') return
     setLoading(true)
     try {
       const expiryResponse = await fetch(`/api/positioning/expiries?symbol=${encodeURIComponent(symbol)}`, { cache: 'no-store' })
@@ -174,32 +186,33 @@ export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSess
       setLocalSnapshots(rows)
       setError(rows.length ? '' : `No ${INSTRUMENT_LABELS[symbol]} captures stored for this session.`)
       setUpdatedAt(new Date().toISOString())
-      if (selectedAt && !rows.some((row) => row.at === selectedAt) && !linkedSnapshots) setLocalSelectedAt(null)
+      if (selectedAtRef.current && !rows.some((row) => row.at === selectedAtRef.current)) setLocalSelectedAt(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load OI build data.')
     } finally { setLoading(false) }
-  }, [active, symbol, session, selectedAt, period, linkedSnapshots, localExpiry])
+  }, [active, symbol, session, linkedSnapshots, localExpiry])
 
   useEffect(() => {
-    if (!active) return
-    if (linkedSnapshots) {
-      const rows = linkedSnapshots.filter((row) => (row.symbol === symbol || (!row.symbol && symbol === 'NIFTY'))
-        && (!session || new Date(row.at).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === session)
-        && Number.isFinite(Date.parse(row.at)) && Array.isArray(row.legs)).sort((a, b) => a.at.localeCompare(b.at))
-      setLocalSnapshots(rows)
-      setError(rows.length ? '' : `No ${INSTRUMENT_LABELS[symbol]} captures stored for this session.`)
-      setLoading(false)
-      return
-    }
+    if (!active || linkedSnapshots) return
     void refresh()
     const timer = window.setInterval(() => void refresh(), 30_000)
     document.addEventListener('visibilitychange', refresh)
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh) }
-  }, [active, refresh, linkedSnapshots, symbol, session])
+  }, [active, refresh, linkedSnapshots])
 
-  const linkedEndIndex = linkedSnapshots && linkedEndAt
-    ? snapshots.reduce((best, snapshot, index) => Date.parse(snapshot.at) <= Date.parse(linkedEndAt) ? index : best, -1)
-    : -1
+  const snapshotTimesMs = useMemo(() => snapshots.map((snapshot) => Date.parse(snapshot.at)), [snapshots])
+  const linkedEndIndex = useMemo(() => {
+    if (!linkedSnapshots || !linkedEndAt || !snapshotTimesMs.length) return -1
+    const targetMs = Date.parse(linkedEndAt)
+    let low = 0
+    let high = snapshotTimesMs.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (snapshotTimesMs[mid]! <= targetMs) low = mid + 1
+      else high = mid
+    }
+    return low - 1
+  }, [linkedSnapshots, linkedEndAt, snapshotTimesMs])
   const selectedIndex = linkedSnapshots
     ? linkedEndAt ? linkedEndIndex : Math.max(0, snapshots.length - 1)
     : selectedAt ? Math.max(0, snapshots.findIndex((snapshot) => snapshot.at === selectedAt)) : Math.max(0, snapshots.length - 1)
@@ -217,11 +230,17 @@ export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSess
     if (nearFilter !== 'all' && spot !== null && Math.abs(row.distance) > strikeStep * nearFilter) return false
     return true
   }), [moves.rows, legFilter, nearFilter, spot, strikeStep])
-  const builds = [...visibleRows].filter((row) => row.deltaOi > 0).sort((a, b) => b.deltaOi - a.deltaOi).slice(0, rowCount)
-  const unwinds = [...visibleRows].filter((row) => row.deltaOi < 0).sort((a, b) => a.deltaOi - b.deltaOi).slice(0, rowCount)
+  const { builds, unwinds, turningCount } = useMemo(() => {
+    const nextBuilds = visibleRows.filter((row) => row.deltaOi > 0).sort((a, b) => b.deltaOi - a.deltaOi).slice(0, rowCount)
+    const nextUnwinds = visibleRows.filter((row) => row.deltaOi < 0).sort((a, b) => a.deltaOi - b.deltaOi).slice(0, rowCount)
+    const nextTurning = [...nextBuilds, ...nextUnwinds].filter((row) => row.turning).length
+    return { builds: nextBuilds, unwinds: nextUnwinds, turningCount: nextTurning }
+  }, [visibleRows, rowCount])
   const biggestBuild = builds[0]
   const biggestUnwind = unwinds[0]
-  const turningCount = [...builds, ...unwinds].filter((row) => row.turning).length
+  const activeError = linkedSnapshots
+    ? (snapshots.length ? '' : `No ${INSTRUMENT_LABELS[symbol]} captures stored for this session.`)
+    : error
   const hasCustomStart = customStartIndex !== null && customStartIndex >= 0
   const periodLabel = hasCustomStart ? 'since selected start' : selectedPeriod === 'open' ? 'since the open' : selectedPeriod === 'prev-close' ? 'vs previous close' : `last ${selectedPeriod} min`
   const changeDate = (value: string) => { setLocalSession(value); setLocalSelectedAt(null); setLocalCustomStartAt(null) }
@@ -255,7 +274,7 @@ export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSess
       </div>
       <div className="oi-builds-replay-readout"><strong>{selected ? `${fmtTime(selected.at)} IST` : 'No replay data'}</strong><span>{selected?.spot != null ? `${INSTRUMENT_LABELS[symbol]} ${selected.spot.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : 'Waiting for captures'} · {hasCustomStart ? `from ${moves.startLabel}` : `baseline ${moves.startLabel}`}</span></div>
     </section>}
-    {error ? <p className="context-empty" role="status">{error}</p> : !selected ? <p className="context-empty">No captures are available for this session.</p> : !moves.rows.length ? <p className="context-empty">{selectedPeriod === 'prev-close' ? 'Previous-close OI is unavailable for these captures.' : 'Not enough same-session captures for this comparison period.'}</p> : <>
+    {activeError ? <p className="context-empty" role="status">{activeError}</p> : !selected ? <p className="context-empty">No captures are available for this session.</p> : !moves.rows.length ? <p className="context-empty">{selectedPeriod === 'prev-close' ? 'Previous-close OI is unavailable for these captures.' : 'Not enough same-session captures for this comparison period.'}</p> : <>
       {embedded ? <section className="oi-builds-compact" aria-label="Top OI builds and unwinds">
         <div className="oi-builds-compact-heading"><strong>OI builds & unwinds</strong><span>{INSTRUMENT_LABELS[symbol]} · {periodLabel} · {moves.recentAvailable ? `last 15m ${moves.recentLabel}` : 'last 15m unavailable'} · {turningCount} turning</span></div>
         <div className="oi-builds-compact-grid">
@@ -273,7 +292,7 @@ export function OIBuildsTab({ active, embedded = false, linkedSymbol, linkedSess
       </>}
     </>}
   </main>
-}
+})
 
 function OICompactList({ title, rows, recentLabel }: { title: 'Top builds' | 'Top unwinds'; rows: LegMove[]; recentLabel: string }) {
   const max = Math.max(1, ...rows.map((row) => Math.abs(row.deltaOi)))

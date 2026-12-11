@@ -1,4 +1,5 @@
 import express from 'express'
+import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { config, getIndstocksAuthState, setIndstocksAuthState } from './config.js'
 import { addAppNotification, buildAndSaveOIWallHistory, clearFlowSurgeEventsForSession, closePaperTrade, createPaperTrade, deletePaperTrade, dismissAppNotification, getActiveOneWaySetupEvents, getAppNotifications, getCachedOIWallHistory, getFlowSurgeEvents, getIronFlyState, getOneWaySetupBackfilledSessions, getOneWaySetupHistory, getPaperTrades, getQuoteSnapshotExpiries, getQuoteSnapshotRevision, getQuoteSnapshotSessionDates, getQuoteSnapshots, getQuoteSnapshotsForSession, getQuoteSnapshotsSince, importIronFlyState, importQuoteSnapshots, isValidSnapshot, recordFlowSurgeEvent, saveIronFlyState } from './positioningDb.js'
@@ -385,20 +386,38 @@ app.use('/api/indstocks', async (req, res) => {
 })
 
 const port = config.port
-startPositioningRecorder()
-app.listen(port, '127.0.0.1', () => {
-  console.log(`Hedgewall API server listening on http://127.0.0.1:${port}`)
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-  setTimeout(() => {
-    try {
-      for (const result of backfillMissingOneWaySetupSessions(today)) {
-        if (!result.skipped) console.log(`Backfilled ${result.session} one-way delta history: ${result.episodes} signal episodes.`)
+async function startServer() {
+  if (process.env.NODE_ENV === 'production') {
+    app.use(express.static(resolve('dist')))
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(resolve('dist/index.html'))
+    })
+  } else {
+    const { createServer: createViteServer } = await import('vite')
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    })
+    app.use(vite.middlewares)
+  }
+
+  startPositioningRecorder()
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Hedgewall server listening on http://0.0.0.0:${port}`)
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    setTimeout(() => {
+      try {
+        for (const result of backfillMissingOneWaySetupSessions(today)) {
+          if (!result.skipped) console.log(`Backfilled ${result.session} one-way delta history: ${result.episodes} signal episodes.`)
+        }
+      } catch (error) {
+        console.error('Could not backfill retained one-way delta history:', error instanceof Error ? error.message : error)
       }
-    } catch (error) {
-      console.error('Could not backfill retained one-way delta history:', error instanceof Error ? error.message : error)
-    }
-  }, 0)
-})
+    }, 0)
+  })
+}
+
+void startServer()
 
 async function refreshTotpTokenIfNeeded(): Promise<void> {
   if (!config.indstocks.autoRefreshTotp) return

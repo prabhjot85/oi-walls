@@ -15,7 +15,7 @@ export function getIndstocksAuthState(): IndstocksAuthState {
 }
 
 export const config = {
-  port: parseInt(process.env.PORT ?? '3001', 10),
+  port: parseInt(process.env.PORT ?? '3000', 10),
   // MCX capture stays off until the provider publishes active option and futures contracts.
   mcxCaptureEnabled: process.env.MCX_CAPTURE_ENABLED === 'true',
 
