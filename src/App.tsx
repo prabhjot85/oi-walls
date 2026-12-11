@@ -1,34 +1,59 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { PositioningTab } from './components/positioning/PositioningTab'
-import { IronFlyTab } from './components/ironfly/IronFlyTab'
-import { FlowSurgePanel } from './components/positioning/FlowSurgePanel'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import type { AppNotification, NewAppNotification } from './types/notification'
-import type { InstrumentSymbol } from './types/market'
+import { type InstrumentSymbol } from './types/market'
 import { playAlertSound } from './utils/alertSound'
 import './index.css'
 
+type DashboardPage = 'positioning' | 'pricedelta' | 'oiwalls' | 'oibuilds' | 'setups' | 'ironfly' | 'pinbreak'
+
+const MemoPositioningTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PositioningTab')).PositioningTab })))
+const MemoPriceDeltaTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PriceDeltaTab')).PriceDeltaTab })))
+const MemoIronFlyTab = memo(lazy(async () => ({ default: (await import('./components/ironfly/IronFlyTab')).IronFlyTab })))
+const MemoOneWaySetupsTab = memo(lazy(async () => ({ default: (await import('./components/positioning/OneWaySetupsTab')).OneWaySetupsTab })))
+const MemoOIBuildsTab = memo(lazy(async () => ({ default: (await import('./components/positioning/OIBuildsTab')).OIBuildsTab })))
+const MemoNearbyOIWallTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PinBreakTab')).NearbyOIWallTab })))
+const MemoPinBreakTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PinBreakTab')).PinBreakTab })))
+
+function DashboardLoading() {
+  return <div className="dashboard-loading" role="status">Loading dashboard…</div>
+}
+
+function isAllowedNotification(item: Pick<AppNotification, 'key' | 'tab' | 'instrument'>): boolean {
+  return item.key.startsWith('golden-strike:') && item.key.includes(':oi-change:')
+    && item.tab === 'positioning' && (item.instrument === 'NIFTY' || item.instrument === 'SENSEX')
+}
+
 export default function App() {
-  const [page, setPage] = useState<'positioning' | 'ironfly' | 'flowsurge'>('positioning')
+  const [page, setPage] = useState<DashboardPage>('positioning')
+  const [mountedPages, setMountedPages] = useState<Set<DashboardPage>>(() => new Set(['positioning']))
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [notificationHistory, setNotificationHistory] = useState<AppNotification[]>([])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [positioningFocusRequest, setPositioningFocusRequest] = useState<{ symbol: InstrumentSymbol; requestId: number } | null>(null)
+  const [oiWallFocusRequest, setOiWallFocusRequest] = useState<{ symbol: InstrumentSymbol; requestId: number } | null>(null)
   const loadNotifications = useCallback(async () => {
     try {
       const response = await fetch('/api/notifications')
-      if (response.ok) setNotifications(((await response.json()) as { notifications: AppNotification[] }).notifications)
+      if (response.ok) {
+        const items = ((await response.json()) as { notifications: AppNotification[] }).notifications.filter(isAllowedNotification)
+        setNotifications(items)
+      }
     } catch { /* Keep the current inbox visible if the API is briefly unavailable. */ }
   }, [])
-  useEffect(() => { void loadNotifications() }, [loadNotifications])
+  useEffect(() => {
+    void loadNotifications()
+    const timer = window.setInterval(() => void loadNotifications(), 15_000)
+    return () => window.clearInterval(timer)
+  }, [loadNotifications])
   const addNotification = useCallback(async (notification: NewAppNotification) => {
+    if (!isAllowedNotification(notification)) return
     try {
       const response = await fetch('/api/notifications', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(notification),
       })
       if (response.ok) {
         const result = (await response.json()) as { created: boolean; notifications: AppNotification[] }
-        setNotifications(result.notifications)
+        setNotifications(result.notifications.filter(isAllowedNotification))
         if (result.created) playAlertSound()
       }
     } catch { /* The dashboard's live signal remains visible even if persistence is down. */ }
@@ -42,28 +67,33 @@ export default function App() {
   const loadNotificationHistory = useCallback(async () => {
     try {
       const response = await fetch('/api/notifications?includeDismissed=true')
-      if (response.ok) setNotificationHistory(((await response.json()) as { notifications: AppNotification[] }).notifications)
+      if (response.ok) setNotificationHistory(((await response.json()) as { notifications: AppNotification[] }).notifications.filter(isAllowedNotification))
     } catch { /* Keep previously loaded notification history visible. */ }
   }, [])
   const positioningPendingCount = useMemo(() => notifications.filter(({ tab }) => tab === 'positioning').length, [notifications])
-  const ironFlyPendingCount = useMemo(() => notifications.filter(({ tab }) => tab === 'ironfly').length, [notifications])
-  const flowSurgePendingCount = useMemo(() => notifications.filter(({ tab }) => tab === 'flowsurge').length, [notifications])
-  const openInstrument = useCallback((instrument: InstrumentSymbol) => {
-    setPage('positioning')
-    setPositioningFocusRequest({ symbol: instrument, requestId: Date.now() })
+  const navigateTo = useCallback((nextPage: DashboardPage) => {
+    setMountedPages((current) => current.has(nextPage) ? current : new Set(current).add(nextPage))
+    setPage(nextPage)
+  }, [])
+  const openOiWallInstrument = useCallback((instrument: InstrumentSymbol) => {
+    navigateTo('oiwalls')
+    setOiWallFocusRequest({ symbol: instrument, requestId: Date.now() })
+  }, [navigateTo])
+  const clearOiWallFocusRequest = useCallback((requestId: number) => {
+    setOiWallFocusRequest((current) => current?.requestId === requestId ? null : current)
   }, [])
   return (
     <>
       <nav className="app-page-nav" aria-label="Dashboard pages">
-        <button className={page === 'positioning' ? 'active' : ''} aria-label={positioningPendingCount ? `Positioning, ${positioningPendingCount} unread notification${positioningPendingCount === 1 ? '' : 's'}` : 'Positioning'} onClick={() => setPage('positioning')}>
+        <button className={page === 'positioning' ? 'active' : ''} aria-label={positioningPendingCount ? `Positioning, ${positioningPendingCount} unread notification${positioningPendingCount === 1 ? '' : 's'}` : 'Positioning'} onClick={() => navigateTo('positioning')}>
           Positioning{positioningPendingCount > 0 && <span className="nav-pending-indicator"><span aria-hidden="true">🔔</span><b>{positioningPendingCount}</b></span>}
         </button>
-        <button className={page === 'flowsurge' ? 'active' : ''} aria-label={flowSurgePendingCount ? `Flow Surge, ${flowSurgePendingCount} unread notification${flowSurgePendingCount === 1 ? '' : 's'}` : 'Flow Surge'} onClick={() => setPage('flowsurge')}>
-          Flow Surge{flowSurgePendingCount > 0 && <span className="nav-pending-indicator"><span aria-hidden="true">🔔</span><b>{flowSurgePendingCount}</b></span>}
-        </button>
-        <button className={page === 'ironfly' ? 'active' : ''} aria-label={ironFlyPendingCount ? `Iron Fly, ${ironFlyPendingCount} pending action${ironFlyPendingCount === 1 ? '' : 's'}` : 'Iron Fly'} onClick={() => setPage('ironfly')}>
-          Iron Fly{ironFlyPendingCount > 0 && <span className="nav-pending-indicator" title={`${ironFlyPendingCount} pending Iron Fly action${ironFlyPendingCount === 1 ? '' : 's'}`}><span aria-hidden="true">🔔</span><b>{ironFlyPendingCount}</b></span>}
-        </button>
+        <button className={page === 'pricedelta' ? 'active' : ''} onClick={() => navigateTo('pricedelta')}>Price × Delta</button>
+        <button className={page === 'oiwalls' ? 'active' : ''} onClick={() => navigateTo('oiwalls')}>OI Walls</button>
+        <button className={page === 'oibuilds' ? 'active' : ''} onClick={() => navigateTo('oibuilds')}>OI Builds</button>
+        <button className={page === 'setups' ? 'active' : ''} onClick={() => navigateTo('setups')}>Setups</button>
+        <button className={page === 'pinbreak' ? 'active' : ''} onClick={() => navigateTo('pinbreak')}>Pin / Break</button>
+        <button className={page === 'ironfly' ? 'active' : ''} onClick={() => navigateTo('ironfly')}>Iron Fly</button>
         <div className="app-notification-wrap">
           <button className="app-notification-button" aria-label={`Notifications${notifications.length ? `, ${notifications.length} unread` : ''}`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((open) => !open)}>
             🔔{notifications.length > 0 && <span className="app-notification-count">{notifications.length}</span>}
@@ -71,15 +101,19 @@ export default function App() {
           {notificationsOpen && <section className="app-notification-panel" aria-label={historyOpen ? 'Dismissed notification history' : 'Unread notifications'}>
             <header><strong>{historyOpen ? 'Dismissed history' : 'Unread notifications'}</strong><div><button onClick={() => { const next = !historyOpen; setHistoryOpen(next); if (next) void loadNotificationHistory() }}>{historyOpen ? 'Unread' : 'History'}</button><button aria-label="Close notifications" onClick={() => setNotificationsOpen(false)}>×</button></div></header>
             {(historyOpen ? notificationHistory : notifications).length ? (historyOpen ? notificationHistory : notifications).map((item) => <article key={item.key}>
-              <button className="app-notification-link" onClick={() => { if (item.instrument) openInstrument(item.instrument); else setPage(item.tab); setNotificationsOpen(false) }}><small>{item.instrument ? item.instrument : item.tab === 'ironfly' ? 'IRON FLY' : item.tab === 'flowsurge' ? 'FLOW SURGE' : 'POSITIONING'}</small><strong>{item.title}</strong><span>{item.body}</span></button>
+              <button className="app-notification-link" onClick={() => { openOiWallInstrument(item.instrument!); setNotificationsOpen(false) }}><small>{item.instrument}</small><strong>{item.title}</strong><span>{item.body}</span></button>
               {item.dismissedAt ? <time className="app-notification-dismissed">Dismissed {new Date(item.dismissedAt).toLocaleString()}</time> : <button className="app-notification-dismiss" aria-label={`Dismiss ${item.title}`} onClick={() => void dismissNotification(item.key)}>Dismiss</button>}
             </article>) : <p>{historyOpen ? 'No dismissed notifications.' : 'No unread notifications.'}</p>}
           </section>}
         </div>
       </nav>
-      <div className="positioning-tab" style={{ display: page === 'positioning' ? 'block' : 'none' }}><PositioningTab onNotification={addNotification} focusRequest={positioningFocusRequest} /></div>
-      <div style={{ display: page === 'ironfly' ? 'block' : 'none' }}><IronFlyTab onNotification={addNotification} /></div>
-      <div className="flow-surge-page" style={{ display: page === 'flowsurge' ? 'block' : 'none' }}><FlowSurgePanel onNotification={addNotification} onSelectInstrument={openInstrument} /></div>
+      {mountedPages.has('positioning') && <Suspense fallback={<DashboardLoading />}><div className="positioning-tab" style={{ display: page === 'positioning' ? 'block' : 'none' }}><MemoPositioningTab active={page === 'positioning'} /></div></Suspense>}
+      {mountedPages.has('pricedelta') && <Suspense fallback={<DashboardLoading />}><MemoPriceDeltaTab active={page === 'pricedelta'} /></Suspense>}
+      {mountedPages.has('ironfly') && <Suspense fallback={<DashboardLoading />}><div style={{ display: page === 'ironfly' ? 'block' : 'none' }}><MemoIronFlyTab /></div></Suspense>}
+      {mountedPages.has('oiwalls') && <Suspense fallback={<DashboardLoading />}><div className="pinbreak-page-wrap" style={{ display: page === 'oiwalls' ? 'block' : 'none' }}><MemoNearbyOIWallTab active={page === 'oiwalls'} onNotification={addNotification} focusRequest={oiWallFocusRequest} onFocusRequestHandled={clearOiWallFocusRequest} /></div></Suspense>}
+      {mountedPages.has('oibuilds') && <Suspense fallback={<DashboardLoading />}><div className="pinbreak-page-wrap" style={{ display: page === 'oibuilds' ? 'block' : 'none' }}><MemoOIBuildsTab active={page === 'oibuilds'} /></div></Suspense>}
+      {mountedPages.has('setups') && <Suspense fallback={<DashboardLoading />}><div className="pinbreak-page-wrap" style={{ display: page === 'setups' ? 'block' : 'none' }}><MemoOneWaySetupsTab active={page === 'setups'} onOpenInstrument={openOiWallInstrument} /></div></Suspense>}
+      {mountedPages.has('pinbreak') && <Suspense fallback={<DashboardLoading />}><div className="pinbreak-page-wrap" style={{ display: page === 'pinbreak' ? 'block' : 'none' }}><MemoPinBreakTab active={page === 'pinbreak'} /></div></Suspense>}
     </>
   )
 }

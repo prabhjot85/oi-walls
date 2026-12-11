@@ -7,6 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:ui": "vite",
     "dev:api": "node --watch --import tsx server/index.ts",
+    "mcp": "node --import tsx server/mcp.ts",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
@@ -15,6 +16,7 @@
     "test:run": "vitest run"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "axios": "^1.7.9",
     "clsx": "^2.1.1",
     "cors": "^2.8.6",

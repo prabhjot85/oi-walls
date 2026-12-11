@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, type FormEvent } from 'react'
+import { useState, useEffect, useMemo, type FormEvent } from 'react'
 import { usePositioningStore } from '../../store/positioningStore'
 import { VerdictCard } from './VerdictCard'
 import { SummaryTable } from './SummaryTable'
@@ -9,17 +9,19 @@ import { VolatilityContext } from './VolatilityContext'
 import { OIOverview } from './OIOverview'
 import { PaperJournal } from './PaperJournal'
 import { ConfirmationPanel } from './ConfirmationPanel'
+import { PriceDeltaDashboard } from './PriceDeltaDashboard'
 import { PositioningTimeline } from './PositioningTimeline'
 import { TimeframeOverview, type PositioningComparisonWindow } from './TimeframeOverview'
 import { SignalResearchPanel } from './SignalResearchPanel'
 import { CollapsiblePanel } from './CollapsiblePanel'
+import { SurgeOverlayControls } from './SurgeOverlayControls'
 import { OI_CLASS_LABEL } from '../../utils/oiClass'
 import { formatCr } from '../../utils/format'
 import { buildPositioningSnapshot } from '../../engine/classify'
+import { buildPremiumBasedPositioningSnapshot, buildSinceOpenFlowSeries, subtractSinceOpenFlows, withSinceOpenFlow } from '../../engine/sinceOpenFlow'
 import { getMockOptionChainAt, MOCK_SPOT } from '../../api/mock'
 import { parseNseEodCsvFiles } from '../../api/nseCsv'
 import { INDEX_SYMBOLS, INSTRUMENT_LABELS, STOCK_SYMBOLS, isIndexSymbol, isInstrumentSymbol, type InstrumentSymbol } from '../../types/market'
-import type { NewAppNotification } from '../../types/notification'
 
 function indiaTime(at: string): string {
   return new Date(at).toLocaleTimeString('en-GB', {
@@ -37,11 +39,17 @@ function getOpeningSnapshot<T extends { at: string }>(snapshots: T[]): T | null 
 function getRollingBaseline<T extends { at: string }>(snapshots: T[], selected: T | null, minutes: number): T | null {
   if (!selected) return null
   const targetAt = Date.parse(selected.at) - minutes * 60_000
-  const candidate = snapshots.reduce<T | null>((closest, frame) => {
-    if (Date.parse(frame.at) > targetAt) return closest
-    if (!closest || Date.parse(frame.at) > Date.parse(closest.at)) return frame
-    return closest
-  }, null)
+  // Captures are time-ordered; binary search avoids four full scans on every
+  // replay step (especially noticeable on a full day of 30-second samples).
+  let low = 0
+  let high = snapshots.length - 1
+  let match = -1
+  while (low <= high) {
+    const middle = (low + high) >>> 1
+    if (Date.parse(snapshots[middle]!.at) <= targetAt) { match = middle; low = middle + 1 }
+    else high = middle - 1
+  }
+  const candidate = match >= 0 ? snapshots[match]! : null
   // A stale point should not be presented as a precise short-window comparison.
   return candidate && targetAt - Date.parse(candidate.at) <= 2 * 60_000 ? candidate : null
 }
@@ -56,11 +64,12 @@ function sessionLabel(day: string): string {
   })
 }
 
-export function PositioningTab({ onNotification, focusRequest }: {
-  onNotification?: (notification: NewAppNotification) => void
+export function PositioningTab({ focusRequest, onFocusRequestHandled, active = true }: {
   focusRequest?: { symbol: InstrumentSymbol; requestId: number } | null
+  onFocusRequestHandled?: (requestId: number) => void
+  active?: boolean
 }) {
-  const { snapshot, liveSnapshots, loading, error, load, useMock, setUseMock, activeSymbol, setActiveSymbol, lastRefreshed } =
+  const { snapshot, liveSnapshots, availableSessions, availableExpiries, activeExpiry, setActiveExpiry, loading, error, load, useMock, setUseMock, activeSymbol, setActiveSymbol, lastRefreshed } =
     usePositioningStore()
   const showingIndices = isIndexSymbol(activeSymbol)
   const symbolOptions: readonly InstrumentSymbol[] = showingIndices ? INDEX_SYMBOLS : STOCK_SYMBOLS
@@ -69,7 +78,8 @@ export function PositioningTab({ onNotification, focusRequest }: {
   const [showStrikes, setShowStrikes] = useState(false)
   const [showDeltaByStrike, setShowDeltaByStrike] = useState(false)
   const [replayProgress, setReplayProgress] = useState(1)
-  const [manualReplayTime, setManualReplayTime] = useState('09:15')
+  const [manualReplayTime, setManualReplayTime] = useState('09:15:00')
+  const [editingReplayTime, setEditingReplayTime] = useState(false)
   const [requestedSession, setRequestedSession] = useState('')
   const [isPlaying, setIsPlaying] = useState(false)
   const [indstocksConfigured, setIndstocksConfigured] = useState(false)
@@ -86,12 +96,22 @@ export function PositioningTab({ onNotification, focusRequest }: {
   const [totpSecret, setTotpSecret] = useState('')
   const [alertsEnabled, setAlertsEnabled] = useState(() => localStorage.getItem('hedgewall:positioning-alerts') === 'true')
   const [alertMessage, setAlertMessage] = useState('')
-  const lastAlertReading = useRef<{ key: string; at: string; verdict: string } | null>(null)
   const [comparisonWindow, setComparisonWindow] = useState<PositioningComparisonWindow>('open')
+  const [showFlowSurges, setShowFlowSurges] = useState(() => localStorage.getItem('hedgewall:show-flow-surges') !== 'false')
+  const [showDeltaRocSurges, setShowDeltaRocSurges] = useState(() => localStorage.getItem('hedgewall:show-delta-roc-surges') !== 'false')
   const [nseImporting, setNseImporting] = useState(false)
   const [nseImportMessage, setNseImportMessage] = useState('')
 
-  const sessionDays = useMemo(() => [...new Set(liveSnapshots.map(({ at }) => indiaDate(at)))], [liveSnapshots])
+  const updateShowFlowSurges = (show: boolean) => {
+    localStorage.setItem('hedgewall:show-flow-surges', String(show))
+    setShowFlowSurges(show)
+  }
+  const updateShowDeltaRocSurges = (show: boolean) => {
+    localStorage.setItem('hedgewall:show-delta-roc-surges', String(show))
+    setShowDeltaRocSurges(show)
+  }
+
+  const sessionDays = availableSessions
   const today = indiaDate(new Date().toISOString())
   const defaultReplaySession = sessionDays.includes(today)
     ? today
@@ -100,13 +120,29 @@ export function PositioningTab({ onNotification, focusRequest }: {
   const selectedSession = sessionDays.includes(requestedSession)
     ? requestedSession
     : defaultReplaySession
-  const sessionSnapshots = useMemo(() => liveSnapshots.filter(({ at }) => indiaDate(at) === selectedSession), [liveSnapshots, selectedSession])
-  const selectedExpiry = sessionSnapshots.find(({ expiry }) => expiry)?.expiry
+  const sessionSnapshots = useMemo(() => liveSnapshots.filter(({ at, expiry }) => indiaDate(at) === selectedSession && (!activeExpiry || expiry === activeExpiry)), [liveSnapshots, selectedSession, activeExpiry])
+  const previousSessionDate = [...new Set(liveSnapshots.map(({ at }) => indiaDate(at)))].filter((day) => day < selectedSession).at(-1) ?? ''
+  const previousCloseSnapshot = useMemo(() => {
+    if (!previousSessionDate) return null
+    const candidates = liveSnapshots.filter(({ at, source, expiry }) => source !== 'nse_eod' && indiaDate(at) === previousSessionDate && (!activeExpiry || expiry === activeExpiry))
+      .filter(({ at }) => indiaTime(at) >= '15:15' && indiaTime(at) <= '15:30')
+    return candidates.at(-1) ?? null
+  }, [liveSnapshots, previousSessionDate, activeExpiry])
+  const selectedExpiry = activeExpiry || sessionSnapshots.find(({ expiry }) => expiry)?.expiry
   const previousSessionExpiry = liveSnapshots
     .filter(({ at, source, expiry }) => source !== 'nse_eod' && expiry && indiaDate(at) < selectedSession)
     .at(-1)?.expiry
   const expiryRolled = Boolean(selectedExpiry && previousSessionExpiry && selectedExpiry !== previousSessionExpiry)
-  const openingSnapshot = useMemo(() => getOpeningSnapshot(sessionSnapshots), [sessionSnapshots])
+  const trueOpeningSnapshot = useMemo(() => getOpeningSnapshot(sessionSnapshots), [sessionSnapshots])
+  // If the 09:15–09:20 capture was missed (as happened for stocks while
+  // INDstocks was rate-limiting requests), use the first saved chain as a
+  // clearly-labeled partial-session baseline instead of hiding positioning.
+  const openingSnapshot = trueOpeningSnapshot ?? sessionSnapshots[0] ?? null
+  const openingBaselineLabel = trueOpeningSnapshot
+    ? `open capture at ${indiaTime(trueOpeningSnapshot.at)}`
+    : openingSnapshot ? `first capture at ${indiaTime(openingSnapshot.at)} (opening data missed)` : null
+  const openingIndex = openingSnapshot ? sessionSnapshots.indexOf(openingSnapshot) : -1
+  const sinceOpenFlowSeries = useMemo(() => buildSinceOpenFlowSeries(sessionSnapshots, openingIndex), [sessionSnapshots, openingIndex])
   const replayIndex = sessionSnapshots.length > 1
     ? Math.round(replayProgress * (sessionSnapshots.length - 1))
     : Math.max(0, sessionSnapshots.length - 1)
@@ -125,13 +161,19 @@ export function PositioningTab({ onNotification, focusRequest }: {
     ? selectedLiveSnapshot.legs.filter((leg) => rollingBaseline.legs.some((base) => base.strike === leg.strike && base.optionType === leg.optionType)).length
     : 0
   const openingBaselineAvailable = Boolean(openingSnapshot && selectedLiveSnapshot && selectedLiveSnapshot.at >= openingSnapshot.at)
-  const previousCloseAvailable = Boolean(selectedLiveSnapshot?.legs.length && selectedLiveSnapshot.legs.every((leg) => leg.comparisonAvailable))
+  const previousCloseExpiryCompatible = Boolean(selectedLiveSnapshot && previousCloseSnapshot
+    && (!selectedLiveSnapshot.expiry || !previousCloseSnapshot.expiry || selectedLiveSnapshot.expiry === previousCloseSnapshot.expiry))
+  const previousCloseMatchedLegs = selectedLiveSnapshot && previousCloseSnapshot && previousCloseExpiryCompatible
+    ? selectedLiveSnapshot.legs.filter((leg) => previousCloseSnapshot.legs.some((base) => base.strike === leg.strike && base.optionType === leg.optionType)).length
+    : 0
+  const previousCloseAvailable = previousCloseMatchedLegs > 0
   const hasComparisonBaseline = useMock || isNseEod || (comparisonWindow === 'open'
     ? openingBaselineAvailable
     : comparisonWindow === 'previous_close' ? previousCloseAvailable : rollingMatchedLegs > 0)
+  const sinceOpenPeriod = trueOpeningSnapshot ? 'since open' : openingSnapshot ? `since first capture (${indiaTime(openingSnapshot.at)})` : 'since open'
   const periodLabel = isNseEod ? 'NSE end-of-day' : selectedSession && selectedSession !== indiaDate(new Date().toISOString())
-    ? (comparisonWindow === 'open' ? 'session since open' : comparisonWindow === 'previous_close' ? 'session vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
-    : (comparisonWindow === 'open' ? 'today since open' : comparisonWindow === 'previous_close' ? 'today vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
+    ? (comparisonWindow === 'open' ? `session ${sinceOpenPeriod}` : comparisonWindow === 'previous_close' ? 'session vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
+    : (comparisonWindow === 'open' ? `today ${sinceOpenPeriod}` : comparisonWindow === 'previous_close' ? 'today vs previous close' : `last ${rollingWindowMinutes} minute${rollingWindowMinutes === 1 ? '' : 's'}`)
   const rollingBaselineLabel = rollingBaseline
     ? `${indiaTime(rollingBaseline.at)} IST · ${Math.round((Date.parse(selectedLiveSnapshot!.at) - Date.parse(rollingBaseline.at)) / 60_000)} min span`
     : `no capture within 2 minutes of the ${rollingWindowMinutes}-minute start`
@@ -142,40 +184,71 @@ export function PositioningTab({ onNotification, focusRequest }: {
       return buildPositioningSnapshot(getMockOptionChainAt(replayProgress), MOCK_SPOT)
     }
     if (!selectedLiveSnapshot) return snapshot
-    const legs = isNseEod || comparisonWindow === 'previous_close'
+    const baseline = comparisonWindow === 'previous_close'
+      ? previousCloseExpiryCompatible ? previousCloseSnapshot : null
+      : isRollingWindow
+        ? rollingBaseline
+        : openingBaselineAvailable ? openingSnapshot : null
+    const baselineByLeg = new Map(baseline?.legs.map((item) => [`${item.strike}:${item.optionType}`, item]) ?? [])
+    const legs = isNseEod
       ? selectedLiveSnapshot.legs
       : selectedLiveSnapshot.legs.map((leg) => {
-        const baseline = isRollingWindow
-          ? rollingBaseline?.legs.find((item) => item.strike === leg.strike && item.optionType === leg.optionType)
-          : openingBaselineAvailable
-            ? openingSnapshot?.legs.find((item) => item.strike === leg.strike && item.optionType === leg.optionType)
-            : undefined
+        const baselineLeg = baselineByLeg.get(`${leg.strike}:${leg.optionType}`)
         return {
           ...leg,
-          prevOi: baseline?.oi ?? leg.oi,
-          prevLtp: baseline?.ltp ?? leg.ltp,
-          comparisonAvailable: Boolean(baseline),
+          prevOi: baselineLeg?.oi ?? leg.oi,
+          prevLtp: baselineLeg?.ltp ?? leg.ltp,
+          comparisonAvailable: Boolean(baselineLeg),
         }
       })
-    return buildPositioningSnapshot(legs, selectedLiveSnapshot.spot)
-  }, [useMock, replayProgress, snapshot, selectedLiveSnapshot, isNseEod, openingSnapshot, openingBaselineAvailable, rollingBaseline, comparisonWindow, isRollingWindow])
+    const baseSnapshot = baseline
+      ? buildPremiumBasedPositioningSnapshot(selectedLiveSnapshot, baseline)
+      : buildPositioningSnapshot(legs, selectedLiveSnapshot.spot)
+    const sinceOpenFlow = sinceOpenFlowSeries[replayIndex]
+    if (comparisonWindow === 'open' && sinceOpenFlow) return withSinceOpenFlow(baseSnapshot, sinceOpenFlow)
+    if (isRollingWindow && rollingBaseline) {
+      const baselineIndex = sessionSnapshots.indexOf(rollingBaseline)
+      const endFlow = sinceOpenFlowSeries[replayIndex]
+      const startFlow = sinceOpenFlowSeries[baselineIndex]
+      if (endFlow && startFlow) return withSinceOpenFlow(baseSnapshot, subtractSinceOpenFlows(endFlow, startFlow))
+      return baseSnapshot
+    }
+    return baseSnapshot
+  }, [useMock, replayProgress, snapshot, selectedLiveSnapshot, sessionSnapshots, replayIndex, isNseEod, openingSnapshot, openingBaselineAvailable, rollingBaseline, comparisonWindow, isRollingWindow, sinceOpenFlowSeries, previousCloseSnapshot, previousCloseExpiryCompatible])
 
   const sinceOpenTradeRead = useMemo(() => {
     const fallback = {
       initiatedCr: displaySnapshot?.summary.initiatedCr ?? 0,
       readPct: displaySnapshot?.summary.readPct ?? 0,
     }
-    if (!selectedLiveSnapshot || !openingSnapshot || !openingBaselineAvailable) {
+    const sinceOpenFlow = sinceOpenFlowSeries[replayIndex]
+    if (!selectedLiveSnapshot || !openingSnapshot || !openingBaselineAvailable || !sinceOpenFlow) {
       return fallback
     }
-    const openingLegs = new Map(openingSnapshot.legs.map((leg) => [`${leg.strike}:${leg.optionType}`, leg]))
-    const legs = selectedLiveSnapshot.legs.map((leg) => {
-      const baseline = openingLegs.get(`${leg.strike}:${leg.optionType}`)
-      return { ...leg, prevOi: baseline?.oi ?? leg.oi, prevLtp: baseline?.ltp ?? leg.ltp, comparisonAvailable: Boolean(baseline) }
-    })
-    const summary = buildPositioningSnapshot(legs, selectedLiveSnapshot.spot).summary
-    return { initiatedCr: summary.initiatedCr, readPct: summary.readPct }
-  }, [selectedLiveSnapshot, openingSnapshot, openingBaselineAvailable, displaySnapshot])
+    return { initiatedCr: sinceOpenFlow.initiatedCr, readPct: sinceOpenFlow.readPct }
+  }, [selectedLiveSnapshot, openingSnapshot, openingBaselineAvailable, displaySnapshot, sinceOpenFlowSeries, replayIndex])
+
+  // Keep the latest impulse visible when the main verdict is a longer window.
+  // A deeply negative (or positive) since-open total should not conceal a fresh
+  // interval that has just classified in the opposite direction.
+  const freshFlowRead = useMemo(() => {
+    if (useMock || isNseEod || !selectedLiveSnapshot) return null
+    const baseline = rollingBaselines[1]
+    if (!baseline) return null
+    const baselineIndex = sessionSnapshots.indexOf(baseline)
+    const endFlow = sinceOpenFlowSeries[replayIndex]
+    const startFlow = sinceOpenFlowSeries[baselineIndex]
+    const reading = endFlow && startFlow
+      ? withSinceOpenFlow(buildPositioningSnapshot(selectedLiveSnapshot.legs, selectedLiveSnapshot.spot), subtractSinceOpenFlows(endFlow, startFlow))
+      : buildPremiumBasedPositioningSnapshot(selectedLiveSnapshot, baseline)
+    const spanMinutes = Math.max(1, Math.round((Date.parse(selectedLiveSnapshot.at) - Date.parse(baseline.at)) / 60_000))
+    return {
+      verdict: reading.verdict,
+      initiatedCr: reading.summary.initiatedCr,
+      readPct: reading.summary.readPct,
+      spanMinutes,
+    }
+  }, [useMock, isNseEod, selectedLiveSnapshot, rollingBaselines, sessionSnapshots, replayIndex, sinceOpenFlowSeries])
 
   async function importNseFiles(fileList: FileList | null) {
     if (!fileList?.length) return
@@ -257,7 +330,7 @@ export function PositioningTab({ onNotification, focusRequest }: {
     if (alertsEnabled) {
       localStorage.setItem('hedgewall:positioning-alerts', 'false')
       setAlertsEnabled(false)
-      setAlertMessage('Positioning alerts are off.')
+      setAlertMessage('Golden-strike desktop alerts are off.')
       return
     }
     if (!('Notification' in window)) {
@@ -270,24 +343,25 @@ export function PositioningTab({ onNotification, focusRequest }: {
     if (permission === 'granted') {
       localStorage.setItem('hedgewall:positioning-alerts', 'true')
       setAlertsEnabled(true)
-      setAlertMessage('Alerts enabled for verdict changes in the selected live window.')
+      setAlertMessage('Desktop alerts enabled for OI-change golden-strike shifts on NIFTY and SENSEX.')
     } else {
       localStorage.setItem('hedgewall:positioning-alerts', 'false')
       setAlertsEnabled(false)
-      setAlertMessage('Notifications are blocked. Allow them for localhost in your browser settings, then try again.')
+      setAlertMessage('Desktop notifications are blocked. Allow them for localhost in your browser settings, then try again.')
     }
   }
 
   useEffect(() => {
-    load(activeSymbol)
-  }, [load, activeSymbol])
+    load(activeSymbol, undefined, activeExpiry)
+  }, [load, activeSymbol, activeExpiry])
 
   useEffect(() => {
     if (!focusRequest) return
     setUseMock(false)
-    setActiveSymbol(focusRequest.symbol)
     if (activeSymbol === focusRequest.symbol) void load(focusRequest.symbol)
-  }, [focusRequest, activeSymbol, load, setActiveSymbol, setUseMock])
+    else setActiveSymbol(focusRequest.symbol)
+    onFocusRequestHandled?.(focusRequest.requestId)
+  }, [focusRequest, activeSymbol, load, setActiveSymbol, setUseMock, onFocusRequestHandled])
 
   useEffect(() => {
     fetch('/api/auth/status')
@@ -331,7 +405,9 @@ export function PositioningTab({ onNotification, focusRequest }: {
     if (useMock) return
     const timer = window.setInterval(() => {
       const store = usePositioningStore.getState()
-      if (!store.loading) void store.load()
+      // Keep the selected replay day loaded. Refreshing without the session
+      // silently replaced historical replay rows with the latest session.
+      if (!store.loading) void store.load(activeSymbol, selectedSession)
       void fetch('/api/auth/status')
         .then((response) => response.ok ? response.json() as Promise<{ indstocksConfigured: boolean; authState?: 'missing' | 'unverified' | 'valid' | 'invalid'; authenticated: boolean; totpConfigured?: boolean }> : null)
         .then((status) => {
@@ -343,61 +419,82 @@ export function PositioningTab({ onNotification, focusRequest }: {
         .catch(() => undefined)
     }, 30_000)
     return () => window.clearInterval(timer)
-  }, [useMock])
+  }, [useMock, activeSymbol, selectedSession])
 
   const liveReplayEnabled = useMock || sessionSnapshots.length > 1
   const replayTime = useMock
-    ? new Date(0, 0, 0, 9, 15 + Math.round(replayProgress * 375)).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    : selectedLiveSnapshot ? indiaTime(selectedLiveSnapshot.at) : '09:15'
+    ? new Date(0, 0, 0, 9, 15, Math.round(replayProgress * 750) * 30).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    : selectedLiveSnapshot ? new Date(selectedLiveSnapshot.at).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '09:15:00'
   const replayEnd = useMock
-    ? '15:30'
-    : sessionSnapshots.length ? indiaTime(sessionSnapshots[sessionSnapshots.length - 1].at) : '15:30'
-  useEffect(() => {
-    setManualReplayTime(replayTime)
-  }, [replayTime, selectedSession])
-  const [manualHour, manualMinute] = manualReplayTime.split(':').map(Number)
-  const manualTimeMinutes = manualHour * 60 + manualMinute
-  const [endHour, endMinute] = replayEnd.split(':').map(Number)
-  const replayTimeIsValid = /^([01]\d|2[0-3]):[0-5]\d$/.test(manualReplayTime)
-    && manualTimeMinutes >= 9 * 60 + 15
-    && manualTimeMinutes <= endHour * 60 + endMinute
-  const stepReplayMinute = (direction: -1 | 1) => {
+    ? '15:30:00'
+    : sessionSnapshots.length ? new Date(sessionSnapshots[sessionSnapshots.length - 1].at).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '15:30:00'
+  const displayedReplayTime = editingReplayTime ? manualReplayTime : replayTime
+  const [manualHour, manualMinute, manualSecond = 0] = displayedReplayTime.split(':').map(Number)
+  const [endHour, endMinute, endSecond = 0] = replayEnd.split(':').map(Number)
+  const replayTimeIsValid = /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(displayedReplayTime)
+    && manualHour * 3600 + manualMinute * 60 + manualSecond >= 9 * 3600 + 15 * 60
+    && manualHour * 3600 + manualMinute * 60 + manualSecond <= endHour * 3600 + endMinute * 60 + endSecond
+  const stepReplayInterval = (direction: -1 | 1) => {
     setIsPlaying(false)
     if (useMock) {
-      const currentMinute = Math.round(replayProgress * 375)
-      setReplayProgress(Math.max(0, Math.min(375, currentMinute + direction)) / 375)
+      const currentStep = Math.round(replayProgress * 750)
+      setReplayProgress(Math.max(0, Math.min(750, currentStep + direction)) / 750)
       return
     }
     const currentAt = Date.parse(sessionSnapshots[replayIndex]?.at ?? '')
     if (!Number.isFinite(currentAt)) return
-    const targetAt = currentAt + direction * 60_000
-    let nextIndex = -1
-    let nearestDistance = Number.POSITIVE_INFINITY
-    sessionSnapshots.forEach((item, index) => {
-      const at = Date.parse(item.at)
-      if (direction < 0 ? at >= currentAt : at <= currentAt) return
-      const distance = Math.abs(at - targetAt)
-      if (distance < nearestDistance) {
-        nextIndex = index
-        nearestDistance = distance
-      }
-    })
+    const targetAt = currentAt + direction * 30_000
+    const firstAllowed = direction > 0 ? replayIndex + 1 : 0
+    const lastAllowed = direction < 0 ? replayIndex - 1 : sessionSnapshots.length - 1
+    let low = firstAllowed
+    let high = lastAllowed
+    let insertion = lastAllowed + 1
+    while (low <= high) {
+      const middle = (low + high) >>> 1
+      if (Date.parse(sessionSnapshots[middle]!.at) >= targetAt) { insertion = middle; high = middle - 1 }
+      else low = middle + 1
+    }
+    const candidates = [insertion, insertion - 1].filter((index) => index >= firstAllowed && index <= lastAllowed)
+    const nextIndex = candidates.reduce((best, index) =>
+      Math.abs(Date.parse(sessionSnapshots[index]!.at) - targetAt) < Math.abs(Date.parse(sessionSnapshots[best]!.at) - targetAt) ? index : best,
+    candidates[0] ?? -1)
     if (nextIndex >= 0) setReplayProgress(nextIndex / (sessionSnapshots.length - 1))
   }
+  useEffect(() => {
+    if (!active || !liveReplayEnabled || isNseEod) return
+    const handleReplayShortcut = (event: KeyboardEvent) => {
+      const target = event.target
+      if (!event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+        || (target instanceof HTMLElement && (target.isContentEditable
+          || /^(TEXTAREA|SELECT)$/.test(target.tagName)
+          || (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range')))) return
+      const key = event.key === 'ArrowLeft' || event.code === 'ArrowLeft' ? 'ArrowLeft'
+        : event.key === 'ArrowRight' || event.code === 'ArrowRight' ? 'ArrowRight' : event.key
+      if (key === 'ArrowLeft' && (useMock ? replayProgress > 0 : replayIndex > 0)) {
+        event.preventDefault()
+        stepReplayInterval(-1)
+      } else if (key === 'ArrowRight' && (useMock ? replayProgress < 1 : replayIndex < sessionSnapshots.length - 1)) {
+        event.preventDefault()
+        stepReplayInterval(1)
+      }
+    }
+    window.addEventListener('keydown', handleReplayShortcut)
+    return () => window.removeEventListener('keydown', handleReplayShortcut)
+  }, [active, liveReplayEnabled, isNseEod, useMock, replayProgress, replayIndex, sessionSnapshots.length, stepReplayInterval])
   const selectReplayTime = (time: string) => {
-    const [hour, minute] = time.split(':').map(Number)
-    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return
+    const [hour, minute, second = 0] = time.split(':').map(Number)
+    if (!Number.isFinite(hour) || !Number.isFinite(minute) || !Number.isFinite(second)) return
     setIsPlaying(false)
-    const targetMinutes = hour * 60 + minute
+    const targetSeconds = hour * 3600 + minute * 60 + second
     if (useMock) {
-      setReplayProgress(Math.max(0, Math.min(375, targetMinutes - (9 * 60 + 15))) / 375)
+      setReplayProgress(Math.max(0, Math.min(750, Math.round((targetSeconds - (9 * 3600 + 15 * 60)) / 30))) / 750)
       return
     }
     let nearestIndex = -1
     let nearestDistance = Number.POSITIVE_INFINITY
     sessionSnapshots.forEach((item, index) => {
-      const [snapshotHour, snapshotMinute] = indiaTime(item.at).split(':').map(Number)
-      const distance = Math.abs(snapshotHour * 60 + snapshotMinute - targetMinutes)
+      const [snapshotHour, snapshotMinute, snapshotSecond] = new Date(item.at).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).split(':').map(Number)
+      const distance = Math.abs(snapshotHour * 3600 + snapshotMinute * 60 + snapshotSecond - targetSeconds)
       if (distance < nearestDistance) {
         nearestIndex = index
         nearestDistance = distance
@@ -408,28 +505,6 @@ export function PositioningTab({ onNotification, focusRequest }: {
     }
   }
   const latestSessionSnapshot = sessionSnapshots.at(-1) ?? null
-  const selectedPointIsLive = Boolean(!useMock && selectedSession === today && selectedLiveSnapshot && latestSessionSnapshot && selectedLiveSnapshot.at === latestSessionSnapshot.at)
-  useEffect(() => {
-    if (!selectedPointIsLive || !hasComparisonBaseline || !displaySnapshot) {
-      lastAlertReading.current = null
-      return
-    }
-    const key = `${selectedSession}:${comparisonWindow}`
-    const current = { key, at: selectedLiveSnapshot!.at, verdict: displaySnapshot.verdict }
-    const previous = lastAlertReading.current
-    if (previous && previous.key === key && previous.at !== current.at && previous.verdict !== current.verdict
-      && alertsEnabled && 'Notification' in window && Notification.permission === 'granted') {
-      const title = 'Hedgewall positioning changed'
-      const body = `${previous.verdict.toUpperCase()} → ${current.verdict.toUpperCase()} · ${periodLabel} · ${INSTRUMENT_LABELS[activeSymbol]} ${displaySnapshot.spot.toLocaleString('en-IN')}`
-      onNotification?.({ key: `positioning:${key}:${current.at}:${current.verdict}`, tab: 'positioning', title, body })
-      new Notification('Hedgewall positioning changed', {
-        body,
-        icon: '/favicon.svg',
-        tag: `hedgewall-positioning-${key}-${current.at}`,
-      })
-    }
-    lastAlertReading.current = current
-  }, [selectedPointIsLive, hasComparisonBaseline, displaySnapshot, selectedSession, comparisonWindow, selectedLiveSnapshot, alertsEnabled, periodLabel, activeSymbol, onNotification])
   const latestSnapshotAgeSec = latestSessionSnapshot
     ? Math.max(0, (Date.now() - Date.parse(latestSessionSnapshot.at)) / 1000)
     : Infinity
@@ -545,7 +620,7 @@ export function PositioningTab({ onNotification, focusRequest }: {
               event.currentTarget.value = ''
             }} />
           </label>}
-          <button className="refresh-btn" onClick={() => void load(activeSymbol)} disabled={loading}>
+          <button className="refresh-btn" onClick={() => void load(activeSymbol, selectedSession)} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
 
@@ -553,11 +628,16 @@ export function PositioningTab({ onNotification, focusRequest }: {
             className={`connect-btn ${alertsEnabled ? 'connected' : ''}`}
             onClick={() => void togglePositioningAlerts()}
             type="button"
-            title="Show a browser notification when the selected live comparison window changes bullish, bearish, or neutral. Keep this dashboard open."
+            title="Show a desktop notification when the golden strike changes in the OI-change metric for live NIFTY or SENSEX. Keep Hedgewall open."
           >
-            {alertsEnabled ? 'Positioning alerts on' : 'Enable positioning alerts'}
+            {alertsEnabled ? 'Golden OI alerts on' : 'Enable golden OI alerts'}
           </button>
 
+          {availableExpiries.length > 1 && ['NIFTY', 'SENSEX'].includes(activeSymbol) && <label className="index-select-label">Expiry
+            <select aria-label="Positioning expiry" value={activeExpiry || availableExpiries[0]} onChange={(event) => {
+              setIsPlaying(false); setReplayProgress(1); setRequestedSession(''); setActiveExpiry(event.target.value)
+            }}>{availableExpiries.map((expiry) => <option key={expiry} value={expiry}>{expiry}</option>)}</select>
+          </label>}
           {lastRefreshed && (
             <span className="last-refreshed">
               {lastRefreshed.toLocaleTimeString('en-IN')}
@@ -631,19 +711,25 @@ export function PositioningTab({ onNotification, focusRequest }: {
             aria-label="Select replay time"
             type="text"
             inputMode="numeric"
-            maxLength={5}
-            placeholder="HH:MM"
-            value={manualReplayTime}
+            maxLength={8}
+            placeholder="HH:MM:SS"
+            value={displayedReplayTime}
             disabled={!liveReplayEnabled}
+            onFocus={() => {
+              setManualReplayTime(replayTime)
+              setEditingReplayTime(true)
+            }}
             onChange={(event) => setManualReplayTime(event.target.value)}
+            onBlur={() => setEditingReplayTime(false)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && replayTimeIsValid) {
                 event.preventDefault()
-                selectReplayTime(manualReplayTime)
+                selectReplayTime(displayedReplayTime)
+                setEditingReplayTime(false)
               }
             }}
-            title={`Enter a time between 09:15 and ${replayEnd}`}
-          /><button type="button" className="replay-time-submit" disabled={!liveReplayEnabled || !replayTimeIsValid} onClick={() => selectReplayTime(manualReplayTime)}>Go</button></label> : <span className="replay-time">{replayTime}</span>}
+            title={`Enter a time between 09:15:00 and ${replayEnd}`}
+          /><button type="button" className="replay-time-submit" disabled={!liveReplayEnabled || !replayTimeIsValid} onMouseDown={(event) => event.preventDefault()} onClick={() => { selectReplayTime(displayedReplayTime); setEditingReplayTime(false) }}>Go</button></label> : <span className="replay-time">{replayTime}</span>}
         </div>
         {!useMock && sessionDays.length > 1 && (
           <select
@@ -651,9 +737,11 @@ export function PositioningTab({ onNotification, focusRequest }: {
             aria-label="Replay session day"
             value={selectedSession}
             onChange={(event) => {
-              setRequestedSession(event.target.value)
+              const nextSession = event.target.value
+              setRequestedSession(nextSession)
               setReplayProgress(1)
               setIsPlaying(false)
+              void load(activeSymbol, nextSession)
             }}
           >
             {[...sessionDays].reverse().map((day) => (
@@ -675,11 +763,11 @@ export function PositioningTab({ onNotification, focusRequest }: {
         <button
           className="replay-step"
           type="button"
-          aria-label="Step replay back one minute"
-          title="Step back one minute"
+          aria-label="Step replay back 30 seconds"
+          title="Step back 30 seconds"
           disabled={!liveReplayEnabled || isNseEod || (useMock ? replayProgress <= 0 : replayIndex <= 0)}
-          onClick={() => stepReplayMinute(-1)}
-        >−1m</button>
+          onClick={() => stepReplayInterval(-1)}
+        >−30s</button>
         <input
           aria-label="Replay time"
           type="range"
@@ -696,12 +784,13 @@ export function PositioningTab({ onNotification, focusRequest }: {
         <button
           className="replay-step"
           type="button"
-          aria-label="Step replay forward one minute"
-          title="Step forward one minute"
+          aria-label="Step replay forward 30 seconds"
+          title="Step forward 30 seconds"
           disabled={!liveReplayEnabled || isNseEod || (useMock ? replayProgress >= 1 : replayIndex >= sessionSnapshots.length - 1)}
-          onClick={() => stepReplayMinute(1)}
-        >+1m</button>
+          onClick={() => stepReplayInterval(1)}
+        >+30s</button>
         <span className="replay-end">{replayEnd}</span>
+        <span className="replay-note">Shift + ←/→ · step 30 sec</span>
         {!useMock && <span className="replay-note">{isNseEod ? `${sessionSnapshots.length} NSE EOD snapshot${sessionSnapshots.length === 1 ? '' : 's'}` : sessionSnapshots.length > 1 ? `${sessionSnapshots.length} saved snapshots` : 'Backend recorder runs until 15:40 IST on trading days'}</span>}
       </div>
 
@@ -728,12 +817,12 @@ export function PositioningTab({ onNotification, focusRequest }: {
           <button
             className={comparisonWindow === 'open' ? 'active' : ''}
             onClick={() => setComparisonWindow('open')}
-          >Since open</button>
+          >{trueOpeningSnapshot ? 'Since open' : 'Since first capture'}</button>
           <button
             className={comparisonWindow === 'previous_close' ? 'active' : ''}
             onClick={() => setComparisonWindow('previous_close')}
             disabled={!previousCloseAvailable}
-            title={previousCloseAvailable ? 'Compare with INDstocks previous close OI and premium' : 'Previous-close values are not present in these saved snapshots'}
+            title={previousCloseAvailable ? `Compare with saved ${previousSessionDate} close snapshot at ${indiaTime(previousCloseSnapshot!.at)} IST` : 'A prior-session closing snapshot with matching option legs is unavailable'}
           >Previous close</button>
           {([1, 5, 15, 30] as const).map((minutes) => {
             const windowKey = `last_${minutes}m` as const
@@ -753,26 +842,36 @@ export function PositioningTab({ onNotification, focusRequest }: {
         </div>
       )}
 
+      {!useMock && !isNseEod && sessionSnapshots.length > 1 && <SurgeOverlayControls instrument={activeSymbol} showFlowSurges={showFlowSurges} showDeltaRocSurges={showDeltaRocSurges} onShowFlowSurgesChange={updateShowFlowSurges} onShowDeltaRocSurgesChange={updateShowDeltaRocSurges} />}
+
       {!useMock && !isNseEod && sessionSnapshots.length > 1 && (
         <CollapsiblePanel title="Positioning across timeframes" storageKey="timeframes"><TimeframeOverview
           snapshots={sessionSnapshots}
+          previousCloseSnapshot={previousCloseSnapshot}
           activeIndex={replayIndex}
+          sinceOpenFlows={sinceOpenFlowSeries}
           selectedWindow={comparisonWindow}
+          openingBaselineLabel={openingBaselineLabel}
           onSelectWindow={setComparisonWindow}
         /></CollapsiblePanel>
       )}
 
       {!useMock && !isNseEod && sessionSnapshots.length > 1 && (
-        <CollapsiblePanel title="Positioning signal research" storageKey="signal-research"><SignalResearchPanel snapshots={sessionSnapshots} activeIndex={replayIndex} symbol={INSTRUMENT_LABELS[activeSymbol]} /></CollapsiblePanel>
+        <CollapsiblePanel title="Positioning signal research" storageKey="signal-research"><SignalResearchPanel snapshots={sessionSnapshots} activeIndex={replayIndex} sinceOpenFlows={sinceOpenFlowSeries} symbol={INSTRUMENT_LABELS[activeSymbol]} /></CollapsiblePanel>
       )}
 
       {!useMock && !isNseEod && sessionSnapshots.length > 1 && (
         <CollapsiblePanel title="Positioning timeline" storageKey="timeline"><PositioningTimeline
           snapshots={sessionSnapshots}
+          previousCloseSnapshot={previousCloseSnapshot}
           activeIndex={replayIndex}
           symbol={INSTRUMENT_LABELS[activeSymbol]}
+          instrument={activeSymbol}
           selectedWindow={comparisonWindow}
+          openingBaselineLabel={openingBaselineLabel}
           onSelectWindow={setComparisonWindow}
+          showFlowSurges={showFlowSurges}
+          showDeltaRocSurges={showDeltaRocSurges}
           onSelectIndex={(index) => {
             setIsPlaying(false)
             setReplayProgress(index / (sessionSnapshots.length - 1))
@@ -792,9 +891,9 @@ export function PositioningTab({ onNotification, focusRequest }: {
           {isNseEod
             ? 'NSE historical EOD CSV: OI is already in underlying units; daily OI change is paired with open-to-close premium movement. Delta is estimated from moneyness because NSE’s report does not provide Greeks. This is end-of-day research data, not intraday replay.'
             : <>INDstocks positioning is descriptive, not a leading signal or forecast. {comparisonWindow === 'open'
-            ? openingBaselineAvailable ? `Flow and initiated readings compare with the ${indiaTime(openingSnapshot!.at)} opening capture.` : 'Since-open flow needs a saved capture between 09:15 and 09:20 for the selected session.'
+            ? openingBaselineAvailable ? `State is current OI; total flow compares with the ${openingBaselineLabel}; initiated delta uses the original premium-change classifier (OI change plus option premium direction). Gaps over 2 minutes are skipped.` : 'No capture is available for the selected session baseline.'
             : comparisonWindow === 'previous_close'
-              ? previousCloseAvailable ? 'Flow and initiated readings compare with INDstocks previous-close OI and premium.' : 'Previous-close comparison is unavailable for this saved data.'
+              ? previousCloseAvailable ? `Flow and initiated readings compare with the saved ${previousSessionDate} close snapshot at ${indiaTime(previousCloseSnapshot!.at)} IST${selectedLiveSnapshot?.expiry && previousCloseSnapshot?.expiry ? ` · expiry ${selectedLiveSnapshot.expiry}` : ' · expiry was not recorded, so rollover cannot be ruled out'}. ${previousCloseMatchedLegs} of ${selectedLiveSnapshot?.legs.length ?? 0} current option legs matched.` : 'Previous-close comparison is unavailable: no compatible saved prior-session close snapshot or matching option legs.'
               : `Flow and initiated readings compare with the closest saved capture at or before ${rollingWindowMinutes} minutes earlier (${rollingBaselineLabel}); ${rollingMatchedLegs} of ${selectedLiveSnapshot?.legs.length ?? 0} current option legs matched.`}</>}
         </div>
       )}
@@ -817,6 +916,7 @@ export function PositioningTab({ onNotification, focusRequest }: {
               summary={displaySnapshot.summary}
               biggestMove={biggestMove()}
               periodLabel={periodLabel}
+              freshFlow={freshFlowRead}
             /></CollapsiblePanel>
           ) : (
             <CollapsiblePanel title="Current positioning state" storageKey="verdict"><div className="live-state-card">
@@ -825,15 +925,20 @@ export function PositioningTab({ onNotification, focusRequest }: {
               <small>{comparisonWindow === 'open'
                 ? 'Overall initiated direction is unavailable before the opening comparison point.'
                 : comparisonWindow === 'previous_close'
-                  ? 'Overall initiated direction is unavailable without previous-close OI and premium.'
+                  ? 'Overall initiated direction is unavailable without a compatible previous-close option chain.'
                   : 'Overall initiated direction is unavailable without an earlier snapshot with matching option legs.'}</small>
             </div></CollapsiblePanel>
           )}
 
-          {!useMock && !isNseEod && <CollapsiblePanel title="Price and positioning confirmation" storageKey="confirmation"><ConfirmationPanel history={sessionSnapshots.slice(0, replayIndex + 1)} symbol={INSTRUMENT_LABELS[activeSymbol]} /></CollapsiblePanel>}
+      {!useMock && !isNseEod && <CollapsiblePanel title="Price and positioning confirmation" storageKey="confirmation"><ConfirmationPanel history={sessionSnapshots} activeIndex={replayIndex} sinceOpenFlows={sinceOpenFlowSeries} symbol={INSTRUMENT_LABELS[activeSymbol]} instrument={activeSymbol} showFlowSurges={showFlowSurges} showDeltaRocSurges={showDeltaRocSurges} onSelectIndex={(index) => { setIsPlaying(false); setReplayProgress(index / Math.max(1, sessionSnapshots.length - 1)) }} onStepReplayMinute={stepReplayInterval} canStepBack={liveReplayEnabled && replayIndex > 0} canStepForward={liveReplayEnabled && replayIndex < sessionSnapshots.length - 1} /></CollapsiblePanel>}
+
+      {!useMock && !isNseEod && sessionSnapshots.length > 1 && <CollapsiblePanel title="Price × delta" storageKey="price-delta"><PriceDeltaDashboard history={sessionSnapshots} activeIndex={replayIndex} symbol={INSTRUMENT_LABELS[activeSymbol]} onSelectIndex={(index) => {
+        setIsPlaying(false)
+        setReplayProgress(index / Math.max(1, sessionSnapshots.length - 1))
+      }} /></CollapsiblePanel>}
 
           <CollapsiblePanel title={view === 'table' ? 'Positioning summary table' : 'Positioning buildup chart'} storageKey="main-visualization">{view === 'table' ? (
-            <SummaryTable summary={displaySnapshot.summary} verdict={displaySnapshot.verdict} hasComparisonBaseline={hasComparisonBaseline} />
+            <SummaryTable summary={displaySnapshot.summary} verdict={displaySnapshot.verdict} hasComparisonBaseline={hasComparisonBaseline} accumulateSinceOpen={comparisonWindow === 'open'} />
           ) : (
             hasComparisonBaseline ? <QuadrantChart quadrants={displaySnapshot.quadrants} strikes={displaySnapshot.strikes} spot={displaySnapshot.spot} /> : (
               <div className="live-chart-empty">

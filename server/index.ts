@@ -1,13 +1,14 @@
 import express from 'express'
 import { gzipSync } from 'node:zlib'
 import { config, getIndstocksAuthState, setIndstocksAuthState } from './config.js'
-import { addAppNotification, clearFlowSurgeEventsForSession, closePaperTrade, createPaperTrade, deletePaperTrade, dismissAppNotification, getAppNotifications, getFlowSurgeEvents, getIronFlyState, getPaperTrades, getQuoteSnapshotSessionDates, getQuoteSnapshots, getQuoteSnapshotsForSession, getQuoteSnapshotsSince, importIronFlyState, importQuoteSnapshots, isValidSnapshot, recordFlowSurgeEvent, saveIronFlyState } from './positioningDb.js'
+import { addAppNotification, buildAndSaveOIWallHistory, clearFlowSurgeEventsForSession, closePaperTrade, createPaperTrade, deletePaperTrade, dismissAppNotification, getActiveOneWaySetupEvents, getAppNotifications, getCachedOIWallHistory, getFlowSurgeEvents, getIronFlyState, getOneWaySetupBackfilledSessions, getOneWaySetupHistory, getPaperTrades, getQuoteSnapshotExpiries, getQuoteSnapshotRevision, getQuoteSnapshotSessionDates, getQuoteSnapshots, getQuoteSnapshotsForSession, getQuoteSnapshotsSince, importIronFlyState, importQuoteSnapshots, isValidSnapshot, recordFlowSurgeEvent, saveIronFlyState } from './positioningDb.js'
 import { capturePositioningNow, startPositioningRecorder } from './positioningRecorder.js'
 import { saveIndstocksToken, saveIndstocksTotp } from './tokenFile.js'
 import { makeTotp } from './indstocksTotp.js'
 import { FLOW_INSTRUMENT_SYMBOLS, isInstrumentSymbol } from '../src/types/market.js'
 import type { IronFlyState, IronFlyTrade } from '../src/types/ironfly.js'
 import { buildInstrumentFlowSurge, findFlowSurgeEpisodes } from './flowSurge.js'
+import { backfillMissingOneWaySetupSessions, backfillOneWaySetupSession } from './oneWayFlowScanner.js'
 
 const app = express()
 app.use(express.json({ limit: '20mb' }))
@@ -25,6 +26,11 @@ app.post('/api/notifications', (req, res) => {
     res.status(400).json({ message: 'Invalid notification.' })
     return
   }
+  if (!value.key.startsWith('golden-strike:') || !value.key.includes(':oi-change:')
+    || value.tab !== 'positioning' || (value.instrument !== 'NIFTY' && value.instrument !== 'SENSEX')) {
+    res.status(403).json({ message: 'Only OI-change golden-strike notifications for NIFTY and SENSEX are enabled.' })
+    return
+  }
   const created = addAppNotification({ key: value.key, tab: value.tab, title: value.title, body: value.body, ...(value.instrument ? { instrument: value.instrument } : {}) })
   res.status(created ? 201 : 200).json({ created, notifications: getAppNotifications() })
 })
@@ -38,7 +44,38 @@ app.get('/api/positioning/snapshots', (req, res) => {
   const symbol = req.query.symbol === undefined ? 'NIFTY' : req.query.symbol
   if (!isInstrumentSymbol(symbol)) { res.status(400).json({ message: 'Unsupported instrument.' }); return }
   const since = typeof req.query.since === 'string' && Number.isFinite(Date.parse(req.query.since)) ? req.query.since : null
-  const body = { snapshots: since ? getQuoteSnapshotsSince(symbol, since) : getQuoteSnapshots(symbol) }
+  const session = typeof req.query.session === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.session) ? req.query.session : null
+  const expiry = typeof req.query.expiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.expiry) ? req.query.expiry : undefined
+  const sessionExists = session && getQuoteSnapshotSessionDates(symbol).includes(session)
+  const rows = session
+    ? sessionExists ? getQuoteSnapshotsForSession(symbol, session, since ?? undefined, expiry) : []
+    : since ? getQuoteSnapshotsSince(symbol, since, expiry) : getQuoteSnapshots(symbol, expiry)
+  const closeOnly = req.query.close === 'true'
+  const snapshots = closeOnly
+    ? rows.filter((row) => row.source !== 'nse_eod').filter((row) => {
+      const time = new Date(row.at).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })
+      return time >= '15:15' && time <= '15:30'
+    }).slice(-1)
+    : rows
+  const body: { snapshots: typeof snapshots; oiWallHistory?: unknown } = { snapshots }
+  if (req.query.includeOiWallHistory === 'true' && session && sessionExists && expiry) {
+    const ignoreOpeningFive = req.query.ignoreOpeningFive !== 'false'
+    const revision = getQuoteSnapshotRevision(symbol, session, expiry)
+    const clientRevision = Number(req.query.oiWallHistoryRevision)
+    if (Number.isFinite(clientRevision) && clientRevision === revision) body.oiWallHistory = { revision, ignoreOpeningFive, unchanged: true }
+    else {
+      // A corrected capture can replace an earlier timestamp. Refresh the full
+      // session alongside its derived cache so the browser's raw rows stay in sync.
+      body.snapshots = getQuoteSnapshotsForSession(symbol, session, undefined, expiry)
+      const cached = getCachedOIWallHistory(symbol, expiry, session, ignoreOpeningFive, revision)
+        ?? buildAndSaveOIWallHistory(symbol, expiry, session, ignoreOpeningFive, revision)
+      body.oiWallHistory = {
+        revision, ignoreOpeningFive,
+        history: cached.history.map((point) => ({ ...point, initiatedDeltaSinceOpenByStrike: [...point.initiatedDeltaSinceOpenByStrike] })),
+        flow: cached.flow,
+      }
+    }
+  }
   const json = Buffer.from(JSON.stringify(body))
   res.vary('Accept-Encoding')
   if (json.byteLength > 1024 && req.get('accept-encoding')?.includes('gzip')) {
@@ -48,6 +85,27 @@ app.get('/api/positioning/snapshots', (req, res) => {
   res.json(body)
 })
 
+app.get('/api/positioning/sessions', (req, res) => {
+  const symbol = req.query.symbol === undefined ? 'NIFTY' : req.query.symbol
+  if (!isInstrumentSymbol(symbol)) { res.status(400).json({ message: 'Unsupported instrument.' }); return }
+  const expiry = typeof req.query.expiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.expiry) ? req.query.expiry : undefined
+  const sessions = getQuoteSnapshotSessionDates(symbol)
+  res.json({ sessions: expiry ? sessions.filter((day) => getQuoteSnapshotsForSession(symbol, day, undefined, expiry).length > 0) : sessions })
+})
+
+app.get('/api/positioning/expiries', (req, res) => {
+  const symbol = req.query.symbol === undefined ? 'NIFTY' : req.query.symbol
+  if (!isInstrumentSymbol(symbol)) { res.status(400).json({ message: 'Unsupported instrument.' }); return }
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const expiries = getQuoteSnapshotExpiries(symbol).sort((a, b) => {
+    const aUpcoming = a >= today
+    const bUpcoming = b >= today
+    if (aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1
+    return aUpcoming ? a.localeCompare(b) : b.localeCompare(a)
+  })
+  res.json({ expiries })
+})
+
 app.get('/api/flow-surge', (_req, res) => {
   const sessionDates = getQuoteSnapshotSessionDates()
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -55,12 +113,43 @@ app.get('/api/flow-surge', (_req, res) => {
   const sessionDate = requestedSession && sessionDates.includes(requestedSession) ? requestedSession : sessionDates[0] ?? today
   const historical = sessionDate !== today
   const results = FLOW_INSTRUMENT_SYMBOLS.map((symbol) => {
-    const snapshots = getQuoteSnapshotsForSession(symbol, sessionDate)
+    const expiry = getQuoteSnapshotExpiries(symbol, sessionDate)[0]
+    const snapshots = getQuoteSnapshotsForSession(symbol, sessionDate, undefined, expiry)
     const latest = snapshots.at(-1)
     const recent = latest ? snapshots.filter((snapshot) => Date.parse(latest.at) - Date.parse(snapshot.at) <= 20 * 60_000) : []
     return buildInstrumentFlowSurge(symbol, recent, latest ? Date.parse(latest.at) : Date.now())
   })
   res.json({ generatedAt: new Date().toISOString(), sessionDate, sessionDates, historical, instruments: results, events: getFlowSurgeEvents(sessionDate) })
+})
+
+app.get('/api/one-way-setups', (req, res) => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const active = getQuoteSnapshotSessionDates().includes(today)
+  const candidates = active ? getActiveOneWaySetupEvents(today).map((event) => ({
+    symbol: event.symbol, direction: event.direction, setupType: event.setupType, at: event.at, spot: event.spot,
+    netDeltaSinceOpenCr: event.netDeltaSinceOpenCr, netDelta15mCr: event.netDelta15mCr,
+    netDelta5mCr: event.netDelta5mCr, oneWayPct: event.oneWayPct,
+    alignedIntervals: event.alignedIntervals, measuredIntervals: event.measuredIntervals,
+    observedCount: event.observedCount, firstSeenAt: event.firstSeenAt, lastSeenAt: event.lastSeenAt,
+    alertAt: event.alertAt, alertAtEstimated: event.alertAtEstimated,
+  })) : []
+  res.json({ session: today, generatedAt: new Date().toISOString(), candidates })
+})
+
+app.get('/api/one-way-setups/history', (_req, res) => {
+  res.json({ events: getOneWaySetupHistory(), backfilledSessions: getOneWaySetupBackfilledSessions() })
+})
+
+app.post('/api/one-way-setups/backfill', (req, res) => {
+  const session = req.body?.session
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  if (typeof session !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(session)
+    || session >= today || !getQuoteSnapshotSessionDates().includes(session)) {
+    res.status(400).json({ message: 'Choose a retained past trading session to backfill.' })
+    return
+  }
+  const result = backfillOneWaySetupSession(session, req.body?.force === true)
+  res.json({ ...result, events: getOneWaySetupHistory(session) })
 })
 
 app.post('/api/flow-surge/backfill', (req, res) => {
@@ -72,7 +161,8 @@ app.post('/api/flow-surge/backfill', (req, res) => {
   }
   clearFlowSurgeEventsForSession(sessionDate)
   const byInstrument = FLOW_INSTRUMENT_SYMBOLS.map((symbol) => {
-    const episodes = findFlowSurgeEpisodes(symbol, getQuoteSnapshotsForSession(symbol, sessionDate))
+    const expiry = getQuoteSnapshotExpiries(symbol, sessionDate)[0]
+    const episodes = findFlowSurgeEpisodes(symbol, getQuoteSnapshotsForSession(symbol, sessionDate, undefined, expiry))
       .filter((event) => event.sessionDate === sessionDate)
     for (const event of episodes) recordFlowSurgeEvent(event)
     return { symbol, count: episodes.length }
@@ -180,6 +270,7 @@ app.get('/api/auth/status', (_req, res) => {
     indstocksConfigured,
     authState,
     totpConfigured: Boolean(config.indstocks.totp.clientId && config.indstocks.totp.mpin && config.indstocks.totp.secret),
+    totpAutoRefreshEnabled: config.indstocks.autoRefreshTotp,
     tokenExpiresAt: config.indstocks.tokenIssuedAt ? config.indstocks.tokenIssuedAt + 24 * 60 * 60 * 1000 : null,
   })
 })
@@ -297,9 +388,20 @@ const port = config.port
 startPositioningRecorder()
 app.listen(port, '127.0.0.1', () => {
   console.log(`Hedgewall API server listening on http://127.0.0.1:${port}`)
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  setTimeout(() => {
+    try {
+      for (const result of backfillMissingOneWaySetupSessions(today)) {
+        if (!result.skipped) console.log(`Backfilled ${result.session} one-way delta history: ${result.episodes} signal episodes.`)
+      }
+    } catch (error) {
+      console.error('Could not backfill retained one-way delta history:', error instanceof Error ? error.message : error)
+    }
+  }, 0)
 })
 
 async function refreshTotpTokenIfNeeded(): Promise<void> {
+  if (!config.indstocks.autoRefreshTotp) return
   if (totpRefreshInProgress || Date.now() < totpRetryAfter) return
   const { clientId, mpin, secret } = config.indstocks.totp
   if (!clientId || !mpin || !secret) return
@@ -328,5 +430,9 @@ async function refreshTotpTokenIfNeeded(): Promise<void> {
 
 let totpRefreshInProgress = false
 let totpRetryAfter = 0
-void refreshTotpTokenIfNeeded()
-setInterval(() => void refreshTotpTokenIfNeeded(), 5 * 60 * 1000)
+if (config.indstocks.autoRefreshTotp) {
+  void refreshTotpTokenIfNeeded()
+  setInterval(() => void refreshTotpTokenIfNeeded(), 5 * 60 * 1000)
+} else {
+  console.info('INDstocks automatic TOTP token refresh is disabled.')
+}

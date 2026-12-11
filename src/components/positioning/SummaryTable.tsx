@@ -5,9 +5,10 @@ interface Props {
   summary: DeltaSummary
   verdict: PositioningSnapshot['verdict']
   hasComparisonBaseline?: boolean
+  accumulateSinceOpen?: boolean
 }
 
-export function SummaryTable({ summary, verdict, hasComparisonBaseline = true }: Props) {
+export function SummaryTable({ summary, verdict, hasComparisonBaseline = true, accumulateSinceOpen = false }: Props) {
   const isBullish = verdict === 'bullish'
   const isNeutral = verdict === 'neutral'
   const initiatedTotal = summary.initiatedLongCr + summary.initiatedShortCr
@@ -28,14 +29,16 @@ export function SummaryTable({ summary, verdict, hasComparisonBaseline = true }:
       value: hasComparisonBaseline ? summary.flowCr : null,
       sign: summary.flowCr >= 0 ? 'positive' : 'negative',
       whatSign: hasComparisonBaseline ? (summary.flowCr < 0 ? 'puts outweigh calls' : summary.flowCr > 0 ? 'calls outweigh puts' : 'calls and puts balance') : 'Needs comparison baseline',
-      howCounted: hasComparisonBaseline ? 'ΔOI × Δ · every contract as bought, so no side and no direction' : 'Requires opening or previous-close OI and premium',
+      howCounted: hasComparisonBaseline ? 'ΔOI × Δ · every contract as bought, so no side and no direction' : 'Requires a compatible option-chain baseline',
     },
     {
       label: 'Initiated',
       value: hasComparisonBaseline ? summary.initiatedCr : null,
       sign: summary.initiatedCr >= 0 ? 'positive' : 'negative',
       whatSign: hasComparisonBaseline ? `${isNeutral ? '—' : isBullish ? '▲' : '▼'} ${isNeutral ? 'Balanced' : isBullish ? 'Long' : 'Short'} Δ · ${verdict}` : 'Not available',
-      howCounted: hasComparisonBaseline ? 'ΔOI × Δ · buyer/seller side inferred from premium change' : 'Requires an open or previous-close OI and premium baseline',
+      howCounted: hasComparisonBaseline
+        ? accumulateSinceOpen ? 'Sum of capture-to-capture ΔOI × Δ, signed from each interval’s OI/premium class' : 'ΔOI × Δ · buyer/seller side inferred from premium change'
+        : 'Requires an open or previous-close chain baseline and usable IV',
       highlight: true,
     },
   ]
@@ -94,7 +97,9 @@ export function SummaryTable({ summary, verdict, hasComparisonBaseline = true }:
 
       <div className="footnote">
         {hasComparisonBaseline
-          ? 'STATE and FLOW: OI × delta, every contract counted as bought (calls +, puts −). INITIATED: ΔOI × delta signed from the OI class. Flat premium changes remain unclassified; this reading describes positioning and is not a forecast.'
+          ? accumulateSinceOpen
+            ? 'STATE: current OI × delta. FLOW: opening-to-current ΔOI × delta, every contract counted as bought. INITIATED sums observed capture-to-capture flow, so later premium moves do not reclassify earlier OI changes. Gaps over 2 minutes are skipped; flat premium changes remain unclassified. This describes positioning and is not a forecast.'
+            : 'STATE and FLOW: OI × delta, every contract counted as bought (calls +, puts −). INITIATED: ΔOI × delta signed from the OI class. Flat premium changes remain unclassified; this reading describes positioning and is not a forecast.'
           : 'STATE: current OI × delta, every contract counted as bought (calls +, puts −). Flow and initiated readings require an opening or previous-close comparison.'}
       </div>
     </div>

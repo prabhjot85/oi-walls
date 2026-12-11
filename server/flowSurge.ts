@@ -1,4 +1,4 @@
-import { buildPositioningSnapshot } from '../src/engine/classify.js'
+import { buildSinceOpenFlowSeries, subtractSinceOpenFlows } from '../src/engine/sinceOpenFlow.js'
 import type { StoredQuoteSnapshot } from './positioningDb.js'
 import { INSTRUMENT_LABELS, type InstrumentSymbol } from '../src/types/market.js'
 
@@ -56,7 +56,7 @@ function advancePendingSurge(pending: { direction: 'bullish' | 'bearish'; count:
   return pending?.direction === direction ? { direction, count: pending.count + 1 } : { direction, count: 1 }
 }
 
-function readingBetween(current: StoredQuoteSnapshot, baseline: StoredQuoteSnapshot): FlowWindowReading | null {
+function readingBetween(current: StoredQuoteSnapshot, baseline: StoredQuoteSnapshot, snapshots: StoredQuoteSnapshot[], flows: ReturnType<typeof buildSinceOpenFlowSeries>): FlowWindowReading | null {
   if (current.expiry || baseline.expiry) {
     if (!current.expiry || !baseline.expiry || current.expiry !== baseline.expiry) return null
   } else if (sessionDate(current.at) !== sessionDate(baseline.at)) {
@@ -64,14 +64,20 @@ function readingBetween(current: StoredQuoteSnapshot, baseline: StoredQuoteSnaps
     // expiry for each India session, so same-session comparisons remain valid.
     return null
   }
-  const baselineLegs = new Map(baseline.legs.map((leg) => [`${leg.strike}:${leg.optionType}`, leg]))
-  const matched = current.legs.flatMap((leg) => {
-    const prior = baselineLegs.get(`${leg.strike}:${leg.optionType}`)
-    return prior ? [{ ...leg, prevOi: prior.oi, prevLtp: prior.ltp, comparisonAvailable: true }] : []
-  })
-  if (!matched.length) return null
-  const summary = buildPositioningSnapshot(matched, current.spot).summary
-  return { initiatedCr: summary.initiatedCr, readPct: summary.readPct, matchedLegs: matched.length, totalLegs: current.legs.length }
+  const currentIndex = snapshots.indexOf(current)
+  const baselineIndex = snapshots.indexOf(baseline)
+  if (currentIndex <= baselineIndex || baselineIndex < 0) return null
+  for (let index = baselineIndex + 1; index <= currentIndex; index += 1) {
+    if (Date.parse(snapshots[index]!.at) - Date.parse(snapshots[index - 1]!.at) > BASELINE_TOLERANCE_MS) return null
+  }
+  const end = flows[currentIndex]
+  const start = flows[baselineIndex]
+  if (!end || !start) return null
+  const summary = subtractSinceOpenFlows(end, start)
+  const baselineKeys = new Set(baseline.legs.map((leg) => `${leg.strike}:${leg.optionType}`))
+  const matchedLegs = current.legs.filter((leg) => baselineKeys.has(`${leg.strike}:${leg.optionType}`)).length
+  if (!matchedLegs) return null
+  return { initiatedCr: summary.initiatedCr, readPct: summary.readPct, matchedLegs, totalLegs: current.legs.length }
 }
 
 function atOrBefore(snapshots: StoredQuoteSnapshot[], targetAt: number): StoredQuoteSnapshot | null {
@@ -102,15 +108,17 @@ export function buildInstrumentFlowSurge(symbol: InstrumentSymbol, snapshots: St
     priorFiveMinute: null, impulseCr: null, surge: null,
   }
 
+  const openingIndex = visibleSnapshots.findIndex((snapshot) => sessionDate(snapshot.at) === sessionDate(current.at))
+  const flowSeries = buildSinceOpenFlowSeries(visibleSnapshots, Math.max(0, openingIndex))
   const baseline = (minutesAgo: number) => atOrBefore(visibleSnapshots, Date.parse(current.at) - minutesAgo * 60_000)
   const one = baseline(1)
   const five = baseline(5)
   const ten = baseline(10)
   const fifteen = baseline(15)
-  const oneMinute = one ? readingBetween(current, one) : null
-  const fiveMinute = five ? readingBetween(current, five) : null
-  const fifteenMinute = fifteen ? readingBetween(current, fifteen) : null
-  const priorFiveMinute = five && ten ? readingBetween(five, ten) : null
+  const oneMinute = one ? readingBetween(current, one, visibleSnapshots, flowSeries) : null
+  const fiveMinute = five ? readingBetween(current, five, visibleSnapshots, flowSeries) : null
+  const fifteenMinute = fifteen ? readingBetween(current, fifteen, visibleSnapshots, flowSeries) : null
+  const priorFiveMinute = five && ten ? readingBetween(five, ten, visibleSnapshots, flowSeries) : null
   const fresh = now - Date.parse(current.at) <= 90_000
   const impulseCr = fiveMinute && priorFiveMinute ? fiveMinute.initiatedCr - priorFiveMinute.initiatedCr : null
   const aligned = Boolean(fiveMinute && fifteenMinute

@@ -1,12 +1,14 @@
 import { useMemo } from 'react'
 import type { RecordedQuoteSnapshot } from '../../store/positioningStore'
 import { getAllRollingWindowReadings, type RollingWindowKey } from '../../engine/timeframeAnalysis'
+import type { SinceOpenFlowSnapshot } from '../../engine/sinceOpenFlow'
 
 type Direction = 'bullish' | 'bearish' | 'no_consensus' | 'unavailable'
 
 interface SignalResearchPanelProps {
   snapshots: RecordedQuoteSnapshot[]
   activeIndex: number
+  sinceOpenFlows: Array<SinceOpenFlowSnapshot | null>
   symbol?: string
 }
 
@@ -42,20 +44,12 @@ function formatMove(points: number | null, spotAtSignal: number): string {
   return `${prefix}${points.toFixed(1)} pt (${prefix}${percent.toFixed(2)}%)`
 }
 
-export function SignalResearchPanel({ snapshots, activeIndex, symbol = 'NIFTY' }: SignalResearchPanelProps) {
+export function SignalResearchPanel({ snapshots, activeIndex, sinceOpenFlows, symbol = 'NIFTY' }: SignalResearchPanelProps) {
+  // This session-wide analysis is replay independent. Keep it out of the activeIndex
+  // dependency so stepping the replay only updates the selected-minute readout.
   const analysis = useMemo(() => {
     const rolling = snapshots.map((_, index) => getAllRollingWindowReadings(snapshots, index))
     const consensus = rolling.map(inferConsensus)
-    const current = consensus[activeIndex]
-    let persistenceStart = activeIndex
-    if (current && (current.direction === 'bullish' || current.direction === 'bearish')) {
-      while (persistenceStart > 0) {
-        const previous = persistenceStart - 1
-        const gapMs = Date.parse(snapshots[persistenceStart].at) - Date.parse(snapshots[previous].at)
-        if (gapMs > 150_000 || consensus[previous].direction !== current.direction) break
-        persistenceStart = previous
-      }
-    }
 
     const events = [] as Array<{
       index: number
@@ -74,7 +68,16 @@ export function SignalResearchPanel({ snapshots, activeIndex, symbol = 'NIFTY' }
       const after: Record<number, number | null> = {}
       for (const minutes of FORWARD_MINUTES) {
         const target = Date.parse(snapshots[index].at) + minutes * 60_000
-        const resultIndex = snapshots.findIndex((point, candidate) => candidate > index && Date.parse(point.at) >= target)
+        let low = index + 1
+        let high = snapshots.length - 1
+        let resultIndex = -1
+        while (low <= high) {
+          const middle = (low + high) >>> 1
+          if (Date.parse(snapshots[middle].at) >= target) {
+            resultIndex = middle
+            high = middle - 1
+          } else low = middle + 1
+        }
         if (resultIndex < 0 || Date.parse(snapshots[resultIndex].at) - target > 120_000) {
           after[minutes] = null
         } else {
@@ -91,18 +94,70 @@ export function SignalResearchPanel({ snapshots, activeIndex, symbol = 'NIFTY' }
         afterGap: Boolean(previousGap),
       })
     }
-    return { rolling, consensus, current, persistenceStart, events }
-  }, [snapshots, activeIndex])
+    return { rolling, consensus, events }
+  }, [snapshots])
 
-  if (snapshots.length < 2 || !analysis.current) return null
+  const current = analysis.consensus[activeIndex]
+  const persistenceStart = useMemo(() => {
+    if (!current || (current.direction !== 'bullish' && current.direction !== 'bearish')) return activeIndex
+    let start = activeIndex
+    while (start > 0) {
+      const previous = start - 1
+      const gapMs = Date.parse(snapshots[start]!.at) - Date.parse(snapshots[previous]!.at)
+      if (gapMs > 150_000 || analysis.consensus[previous]!.direction !== current.direction) break
+      start = previous
+    }
+    return start
+  }, [activeIndex, analysis.consensus, current, snapshots])
 
-  const { current } = analysis
+  const deltaTrends = useMemo(() => [15, 20].map((minutes) => {
+    const endpoint = snapshots[activeIndex]
+    if (!endpoint) return { minutes, slopeCrPerMinute: null, spotPct: null, samples: 0 }
+    const endAt = Date.parse(endpoint.at)
+    const startAt = endAt - minutes * 60_000
+    let low = 0
+    let high = activeIndex
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (Date.parse(snapshots[middle]!.at) < startAt) low = middle + 1
+      else high = middle
+    }
+    const indices = [] as Array<{ snapshot: RecordedQuoteSnapshot; index: number }>
+    for (let index = low; index <= activeIndex; index += 1) indices.push({ snapshot: snapshots[index]!, index })
+    const first = indices[0]
+    const previous = first ? snapshots[first.index - 1] : null
+    if (!first || !previous || Date.parse(first.snapshot.at) - Date.parse(previous.at) > 120_000
+      || endAt - Date.parse(first.snapshot.at) < minutes * 60_000 - 120_000
+      || indices.length < Math.floor(minutes * 1.2)) {
+      return { minutes, slopeCrPerMinute: null, spotPct: null, samples: indices.length }
+    }
+    const points = indices.map(({ snapshot, index }) => ({
+      x: (Date.parse(snapshot.at) - startAt) / 60_000,
+      y: sinceOpenFlows[index]?.initiatedCr,
+      readPct: sinceOpenFlows[index]?.readPct ?? 0,
+    }))
+    if (points.some((point) => point.y === undefined || point.readPct < 70)
+      || points.some((_, i) => i > 0 && Date.parse(indices[i]!.snapshot.at) - Date.parse(indices[i - 1]!.snapshot.at) > 120_000)) {
+      return { minutes, slopeCrPerMinute: null, spotPct: null, samples: points.length }
+    }
+    const meanX = points.reduce((sum, point) => sum + point.x, 0) / points.length
+    const meanY = points.reduce((sum, point) => sum + point.y!, 0) / points.length
+    const denominator = points.reduce((sum, point) => sum + (point.x - meanX) ** 2, 0)
+    const slopeCrPerMinute = denominator > 0
+      ? points.reduce((sum, point) => sum + (point.x - meanX) * (point.y! - meanY), 0) / denominator
+      : null
+    const spotPct = previous.spot > 0 ? (endpoint.spot / previous.spot - 1) * 100 : null
+    return { minutes, slopeCrPerMinute, spotPct, samples: points.length }
+  }), [snapshots, activeIndex, sinceOpenFlows])
+
+  if (snapshots.length < 2 || !current) return null
+
   const readingName = current.direction === 'unavailable' ? 'Insufficient data'
     : current.direction === 'no_consensus' ? 'No clear consensus' : current.direction
   const agreed = current.direction === 'bullish' ? current.counts.bullish
     : current.direction === 'bearish' ? current.counts.bearish : 0
-  const heldMinutes = Math.max(0, Math.round((Date.parse(snapshots[activeIndex].at) - Date.parse(snapshots[analysis.persistenceStart].at)) / 60_000))
-  const heldCaptures = activeIndex - analysis.persistenceStart + 1
+  const heldMinutes = Math.max(0, Math.round((Date.parse(snapshots[activeIndex].at) - Date.parse(snapshots[persistenceStart].at)) / 60_000))
+  const heldCaptures = activeIndex - persistenceStart + 1
   const tableEvents = analysis.events.slice(-10).reverse()
 
   return (
@@ -117,12 +172,24 @@ export function SignalResearchPanel({ snapshots, activeIndex, symbol = 'NIFTY' }
         </div>
         <div className="signal-window-statuses">
           {WINDOW_KEYS.map((key) => {
-            const reading = analysis.rolling[activeIndex][key]
+            const reading = analysis.rolling[activeIndex]![key]
             return <div key={key} className={`signal-window-status ${reading.verdict ?? 'unavailable'}`}>
               <span>{WINDOW_LABELS[key]}</span><strong>{reading.verdict ?? '—'}</strong>
             </div>
           })}
         </div>
+      </div>
+      <div className="delta-trend-research" aria-label="Initiated delta trend over 15 and 20 minutes">
+        <div className="delta-trend-heading"><strong>Initiated delta trend</strong><span>Linear slope over recent cumulative-flow readings · research view</span></div>
+        <div className="delta-trend-cards">{deltaTrends.map((trend) => {
+          const direction = trend.slopeCrPerMinute === null ? 'unavailable' : trend.slopeCrPerMinute > 0 ? 'rising' : trend.slopeCrPerMinute < 0 ? 'falling' : 'flat'
+          return <article className={`delta-trend-card ${direction}`} key={trend.minutes}>
+            <span>{trend.minutes} min</span>
+            <strong>{trend.slopeCrPerMinute === null ? 'Insufficient data' : `${direction} · ${trend.slopeCrPerMinute > 0 ? '+' : ''}${trend.slopeCrPerMinute.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr/min`}</strong>
+            <small>{trend.spotPct === null ? 'Spot comparison unavailable' : `Spot ${trend.spotPct > 0 ? '+' : ''}${trend.spotPct.toFixed(2)}% over same window`} · {trend.samples} captures</small>
+          </article>
+        })}</div>
+        <p className="delta-trend-note">Rising/falling describes the recent delta path, not a bullish/bearish forecast. Same-window spot movement is shown for comparison; predictive value is not established.</p>
       </div>
       <details className="followthrough-details">
         <summary>Historical follow-through · next 5 / 15 / 30 min ({analysis.events.length} consensus changes)</summary>

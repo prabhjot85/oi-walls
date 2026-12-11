@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isNseTradingDay } from '../../utils/nseCalendar'
 import type { IronFlyLeg, IronFlyRoll, IronFlySettings, IronFlyState, IronFlyTrade } from '../../types/ironfly'
-import type { NewAppNotification } from '../../types/notification'
 import './ironfly.css'
 
 type Side = 'CE' | 'PE'
@@ -120,8 +119,7 @@ function EntrySuggestion({ setup, lots, onPaper, onTrack }: { setup: EntrySetup;
   </section>
 }
 
-export function IronFlyTab({ onNotification }: { onNotification?: (notification: NewAppNotification) => void }) {
-  const desktopNotificationsAvailable = 'Notification' in window
+export function IronFlyTab() {
   const [settings, setSettings] = useState<Settings>(defaults)
   const [trade, setTrade] = useState<Trade | null>(null)
   const [tradeHistory, setTradeHistory] = useState<Trade[]>([])
@@ -135,9 +133,6 @@ export function IronFlyTab({ onNotification }: { onNotification?: (notification:
   const [lastUpdated, setLastUpdated] = useState('')
   const [connected, setConnected] = useState(false)
   const [notice, setNotice] = useState('')
-  const [alertsEnabled, setAlertsEnabled] = useState(() => localStorage.getItem('iron-fly:entry-alerts') === 'true')
-  const lastNotifiedKeys = useRef(new Set<string>())
-  const lastRollReminderAt = useRef(new Map<string, number>())
   const [rollPrices, setRollPrices] = useState<Record<string, { close: string; open: string }>>({})
 
   useEffect(() => {
@@ -274,86 +269,6 @@ export function IronFlyTab({ onNotification }: { onNotification?: (notification:
   }, [trade, entrySetup, entryAlertKey, settings.wingDelta, settings.exitDaysBefore, settings.profitTarget, suggestedRolls, autoExit, activeExpiryDays, profitReady, pnl, freshMarketQuote])
 
   useEffect(() => {
-    const rollActions = pendingActions.filter(({ key }) => key.startsWith('roll:'))
-    const activeKeys = new Set(rollActions.map(({ key }) => key))
-    for (const key of lastRollReminderAt.current.keys()) {
-      if (!activeKeys.has(key)) lastRollReminderAt.current.delete(key)
-    }
-    if (!freshMarketQuote || !rollActions.length) return
-    // Paper auto-rolls are already applied and logged by the adjustment effect below.
-    if (settings.adjustmentMode === 'automatic' && trade?.mode === 'paper') return
-
-    const now = Date.now()
-    const due = rollActions.filter(({ key }) => now - (lastRollReminderAt.current.get(key) ?? 0) >= 5 * 60_000)
-    if (!due.length) return
-    for (const { key } of due) lastRollReminderAt.current.set(key, now)
-    setNotice(`Adjustment review needed · ${due.map(({ title, detail }) => `${title}: ${detail}`).join(' · ')} No broker order was sent. This reminder repeats every 5 minutes while the signal remains active.`)
-  }, [pendingActions, freshMarketQuote, settings.adjustmentMode, trade?.mode])
-
-  async function enableEntryAlerts() {
-    if (!desktopNotificationsAvailable) {
-      const localTrustedOrigin = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
-      setNotice(window.isSecureContext || localTrustedOrigin
-        ? 'This in-app browser does not expose desktop notifications. Open Hedgewall in a supported browser to enable them; localhost does not need SSL.'
-        : 'Desktop notifications require HTTPS or a trusted localhost origin in a browser that supports them.')
-      return
-    }
-    const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
-    const enabled = permission === 'granted'
-    setAlertsEnabled(enabled)
-    localStorage.setItem('iron-fly:entry-alerts', String(enabled))
-    if (!enabled) setNotice('Desktop notification permission was not granted; in-page entry suggestions remain enabled.')
-  }
-
-  function sendTestNotification() {
-    const notificationApiAvailable = 'Notification' in window
-    const desktopReady = notificationApiAvailable && Notification.permission === 'granted'
-    const title = 'Test notification'
-    const body = 'Test alert for the Iron Fly tab. No trade action was taken.'
-    onNotification?.({ key: `ironfly:test:${Date.now()}`, tab: 'ironfly', title, body })
-    setNotice(desktopReady
-      ? 'Sending desktop test… A dismissible Iron Fly badge was added. No trade action was taken.'
-      : !notificationApiAvailable
-        ? 'Test alert added to the Iron Fly inbox. This browser does not expose desktop notifications; localhost does not need SSL.'
-        : 'Test alert added to the Iron Fly inbox. Desktop alerts are not enabled in this browser.')
-    if (desktopReady) {
-      try {
-        const notification = new Notification(`Hedgewall · ${title}`, { body })
-        let confirmed = false
-        notification.onshow = () => {
-          confirmed = true
-          setNotice('Desktop notification appeared. No trade action was taken.')
-        }
-        notification.onerror = () => {
-          confirmed = true
-          setNotice('Chrome failed to display the desktop notification. Check macOS Notifications and Focus settings.')
-        }
-        window.setTimeout(() => {
-          if (!confirmed) setNotice('Chrome accepted the notification request but did not confirm it appeared. Check Notification Center, Focus, and Chrome’s macOS notification settings.')
-          notification.close()
-        }, 4000)
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : 'unknown browser error'
-        setNotice(`Chrome could not create a desktop notification: ${detail}`)
-      }
-    }
-  }
-
-  useEffect(() => {
-    const currentKeys = new Set(pendingActions.map(({ key }) => key))
-    if (alertsEnabled && freshMarketQuote && ('Notification' in window) && Notification.permission === 'granted') {
-      for (const action of pendingActions) {
-        if (lastNotifiedKeys.current.has(action.key)) continue
-        const body = `${action.detail} No broker order was placed.`
-        onNotification?.({ key: `ironfly:${action.key}`, tab: 'ironfly', title: action.title, body })
-        new Notification(action.title, { body })
-        lastNotifiedKeys.current.add(action.key)
-      }
-    }
-    for (const key of lastNotifiedKeys.current) if (!currentKeys.has(key)) lastNotifiedKeys.current.delete(key)
-  }, [pendingActions, alertsEnabled, freshMarketQuote, onNotification])
-
-  useEffect(() => {
     if (settings.adjustmentMode !== 'automatic' || !suggestedRolls.length || trade?.mode !== 'paper') return
     setTrade((previous) => {
       if (!previous) return previous
@@ -420,7 +335,7 @@ export function IronFlyTab({ onNotification }: { onNotification?: (notification:
   const expiryDays = activeExpiryDays
 
   return <main className="shell ironfly-root">
-    <header className="topbar"><div><div className="eyebrow">STRATEGY MONITOR</div><h1>Iron Fly</h1><p>Live setup suggestions, paper positions, and tracking for fills you place yourself.</p></div><div className="topbar-actions"><span className={`persistence-badge ${persistenceStatus}`} role="status">{persistenceStatus === 'loading' ? 'Loading saved state…' : persistenceStatus === 'saving' ? 'Saving to database…' : persistenceStatus === 'error' ? 'Database save issue' : 'Saved to SQLite'}</span><div className={`connection ${connected ? 'online' : 'offline'}`}><i />{connected ? 'INDstocks connected' : 'Data unavailable'}</div><button className="secondary" onClick={sendTestNotification}>Test notification</button><button className="secondary" onClick={() => void enableEntryAlerts()} disabled={!desktopNotificationsAvailable} title={!desktopNotificationsAvailable ? 'This browser does not expose the desktop Notification API; use a supported browser. localhost needs no SSL.' : undefined}>{!desktopNotificationsAvailable ? 'Desktop alerts unavailable here' : alertsEnabled ? 'Desktop alerts on' : 'Enable desktop alerts'}</button></div></header>
+    <header className="topbar"><div><div className="eyebrow">STRATEGY MONITOR</div><h1>Iron Fly</h1><p>Live setup suggestions, paper positions, and tracking for fills you place yourself.</p></div><div className="topbar-actions"><span className={`persistence-badge ${persistenceStatus}`} role="status">{persistenceStatus === 'loading' ? 'Loading saved state…' : persistenceStatus === 'saving' ? 'Saving to database…' : persistenceStatus === 'error' ? 'Database save issue' : 'Saved to SQLite'}</span><div className={`connection ${connected ? 'online' : 'offline'}`}><i />{connected ? 'INDstocks connected' : 'Data unavailable'}</div></div></header>
     <section className="notice"><strong>No orders are sent from this page.</strong> Entry suggestions are rule-based setup prompts from the video. Real mode tracks the actual fills you enter; automatic adjustments only run in paper mode.</section>
     <section className="controls card">
       <div className="section-head"><div><h2>Strategy rules</h2><p>Editable interpretation of the video walkthrough.</p></div><button className="secondary" onClick={() => void refresh()} disabled={!stateLoaded || busy || !expiry}>{busy ? 'Refreshing…' : 'Refresh chain'}</button></div>

@@ -16,10 +16,15 @@ export function getIndstocksAuthState(): IndstocksAuthState {
 
 export const config = {
   port: parseInt(process.env.PORT ?? '3001', 10),
+  // MCX capture stays off until the provider publishes active option and futures contracts.
+  mcxCaptureEnabled: process.env.MCX_CAPTURE_ENABLED === 'true',
 
   indstocks: {
     accessToken: process.env.INDSTOCKS_TOKEN ?? '',
     tokenIssuedAt: Number(process.env.INDSTOCKS_TOKEN_ISSUED_AT ?? 0),
+    // Automatic token refresh is opt-in. A manually supplied broker token must
+    // not be silently replaced unless the user explicitly enables TOTP refresh.
+    autoRefreshTotp: process.env.INDSTOCKS_TOTP_AUTO_REFRESH === 'true',
     totp: {
       clientId: process.env.INDSTOCKS_TOTP_CLIENT_ID ?? '',
       mpin: process.env.INDSTOCKS_TOTP_MPIN ?? '',

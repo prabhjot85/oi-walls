@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { formatCr } from '../../utils/format'
 import { INDEX_SYMBOLS, INSTRUMENT_LABELS, type InstrumentSymbol } from '../../types/market'
-import type { NewAppNotification } from '../../types/notification'
 
 interface FlowReading {
   initiatedCr: number
@@ -56,8 +55,7 @@ function readingClass(reading: FlowReading | null): string {
   return reading.initiatedCr > 0 ? 'flow-bullish' : reading.initiatedCr < 0 ? 'flow-bearish' : 'flow-neutral'
 }
 
-export function FlowSurgePanel({ onNotification, onSelectInstrument }: {
-  onNotification?: (notification: NewAppNotification) => void
+export function FlowSurgePanel({ onSelectInstrument }: {
   onSelectInstrument?: (instrument: InstrumentSymbol) => void
 }) {
   const [instruments, setInstruments] = useState<InstrumentFlow[]>([])
@@ -69,7 +67,6 @@ export function FlowSurgePanel({ onNotification, onSelectInstrument }: {
   const [backfilling, setBackfilling] = useState(false)
   const [backfillMessage, setBackfillMessage] = useState('')
   const [universe, setUniverse] = useState<'indices' | 'stocks'>('indices')
-  const notifiedEvents = useRef(new Set<string>())
 
   useEffect(() => {
     let active = true
@@ -87,17 +84,6 @@ export function FlowSurgePanel({ onNotification, onSelectInstrument }: {
         if (!sessionDate && data.sessionDate) setSessionDate(data.sessionDate)
         setUpdatedAt(data.generatedAt)
         setError('')
-        for (const event of data.events) {
-          if (Date.now() - Date.parse(event.at) > 120_000 || notifiedEvents.current.has(event.eventKey)) continue
-          notifiedEvents.current.add(event.eventKey)
-          onNotification?.({
-            key: `flow-surge:${event.eventKey}`,
-            tab: 'flowsurge',
-            title: `${event.direction === 'bullish' ? 'Bullish' : 'Bearish'} flow surge · ${INSTRUMENT_LABELS[event.symbol]}`,
-            body: `5-minute initiated Δ ${signedCr(event.fiveMinuteCr)} vs prior ${signedCr(event.priorFiveMinuteCr)}; 15-minute ${signedCr(event.fifteenMinuteCr)}. Confirmed at ${timeLabel(event.at)} IST.`,
-            instrument: event.symbol,
-          })
-        }
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : 'Could not refresh flow monitor.')
       }
@@ -110,7 +96,7 @@ export function FlowSurgePanel({ onNotification, onSelectInstrument }: {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [onNotification, sessionDate])
+  }, [sessionDate])
 
   async function rebuildSessionEvents() {
     if (!sessionDate) return

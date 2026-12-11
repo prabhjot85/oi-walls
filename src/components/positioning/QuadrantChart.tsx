@@ -9,10 +9,10 @@ interface Props {
 
 // Maps OIClass to a grid position: [row, col] (1-indexed CSS grid)
 const GRID_POS: Record<string, [number, number]> = {
-  short_buildup: [1, 1], // top-left:  OI added ↑, premium fell
+  short_buildup: [1, 1], // top-left: OI added ↑, premium fell
   long_buildup: [1, 2],  // top-right: OI added ↑, premium rose
-  long_unwind: [2, 1],   // bot-left:  OI cut ↓,  premium fell
-  short_cover: [2, 2],   // bot-right: OI cut ↓,  premium rose
+  long_unwind: [2, 1],   // bot-left: OI cut ↓, premium fell
+  short_cover: [2, 2],   // bot-right: OI cut ↓, premium rose
 }
 
 const CLASS_COLORS: Record<string, { bg: string; accent: string }> = {

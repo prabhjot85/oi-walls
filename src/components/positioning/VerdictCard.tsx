@@ -6,9 +6,16 @@ interface Props {
   summary: DeltaSummary
   biggestMove: string
   periodLabel?: string
+  /** The latest one-minute comparison, shown alongside the longer selected period. */
+  freshFlow?: {
+    verdict: PositioningSnapshot['verdict']
+    initiatedCr: number
+    readPct: number
+    spanMinutes: number
+  } | null
 }
 
-export function VerdictCard({ verdict, summary, biggestMove, periodLabel = 'today since open' }: Props) {
+export function VerdictCard({ verdict, summary, biggestMove, periodLabel = 'today since open', freshFlow = null }: Props) {
   const isBullish = verdict === 'bullish'
   const isNeutral = verdict === 'neutral'
 
@@ -46,8 +53,13 @@ export function VerdictCard({ verdict, summary, biggestMove, periodLabel = 'toda
         <div className="verdict-line">
           Biggest move: {biggestMove}
         </div>
+        {freshFlow && <div className={`fresh-flow-read ${freshFlow.verdict}`}>
+          <span>Fresh flow · {freshFlow.spanMinutes === 1 ? '1 min' : `${freshFlow.spanMinutes} min`}</span>
+          <strong>{freshFlow.verdict === 'bullish' ? '▲ Long' : freshFlow.verdict === 'bearish' ? '▼ Short' : '— Balanced'} · {freshFlow.initiatedCr >= 0 ? '+' : ''}{formatCr(freshFlow.initiatedCr)} Cr</strong>
+          <small>{freshFlow.readPct}% classified</small>
+        </div>}
         <div className="verdict-disclaimer">
-          Describes option positioning from OI and premium changes; it is not a forecast or advice.
+          Session flow and fresh flow can disagree: the session total is cumulative, while fresh flow only measures the latest observed interval. Both describe positioning from OI and premium changes; neither is a forecast or advice.
         </div>
       </div>
     </div>
