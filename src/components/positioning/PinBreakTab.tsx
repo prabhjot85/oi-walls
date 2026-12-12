@@ -193,7 +193,7 @@ function strikeStepFor(snapshot: RecordedQuoteSnapshot): number {
   return gaps.length ? Math.min(...gaps) : 50
 }
 
-function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayStep, canReplayBack, canReplayForward, initiatedDeltaSeries, scaleInitiatedDeltaSeries, symbol, session, onNotification, isLive, followingLatest, chartRange, onChartRangeChange, priceMode, ignoreOpeningFiveMinutes, oiCompareStartAt, compareTimes, compareStartIndex, compareEndIndex, chartClickTarget, onCompareStart, onCompareEnd, onChartClickTarget, onReplayLatest, expanded, barMetric, setBarMetric, oiBuilds, timelineLength, timelineIndex, onTimelineIndexChange }: { points: OIWallPoint[]; scalePoints: OIWallPoint[]; snapshots: RecordedQuoteSnapshot[]; selectPoint: (index: number) => void; onReplayStep: (minutes: number) => void; canReplayBack: boolean; canReplayForward: boolean; initiatedDeltaSeries: Array<{ initiatedCr: number; readPct: number } | null>; scaleInitiatedDeltaSeries: Array<{ initiatedCr: number; readPct: number } | null>; symbol: InstrumentSymbol; session: string; onNotification?: (notification: NewAppNotification) => void; isLive: boolean; followingLatest: boolean; chartRange: { start: number; end: number } | null; onChartRangeChange: (range: { start: number; end: number } | null) => void; priceMode: 'spot' | 'futures'; ignoreOpeningFiveMinutes: boolean; oiCompareStartAt: string | null; compareTimes: string[]; compareStartIndex: number; compareEndIndex: number; chartClickTarget: 'start' | 'end'; onCompareStart: (at: string) => void; onCompareEnd: (at: string) => void; onChartClickTarget: (target: 'start' | 'end') => void; onReplayLatest: () => void; expanded: boolean; barMetric: OIWallBarMetric; setBarMetric: (metric: OIWallBarMetric) => void; oiBuilds?: ReactNode; timelineLength: number; timelineIndex: number; onTimelineIndexChange: (index: number) => void }) {
+function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt, onReplayStep, canReplayBack, canReplayForward, initiatedDeltaSeries, scaleInitiatedDeltaSeries, symbol, session, onNotification, isLive, followingLatest, chartRange, onChartRangeChange, priceMode, ignoreOpeningFiveMinutes, oiCompareStartAt, compareTimes, compareStartIndex, compareEndIndex, chartClickTarget, onCompareStart, onCompareEnd, onChartClickTarget, onReplayLatest, expanded, barMetric, setBarMetric, oiBuilds, timelineLength, timelineIndex, onTimelineIndexChange }: { points: OIWallPoint[]; scalePoints: OIWallPoint[]; snapshots: RecordedQuoteSnapshot[]; selectPoint: (index: number) => void; onReplayAt?: (at: string) => void; onReplayStep: (minutes: number) => void; canReplayBack: boolean; canReplayForward: boolean; initiatedDeltaSeries: Array<{ initiatedCr: number; readPct: number } | null>; scaleInitiatedDeltaSeries: Array<{ initiatedCr: number; readPct: number } | null>; symbol: InstrumentSymbol; session: string; onNotification?: (notification: NewAppNotification) => void; isLive: boolean; followingLatest: boolean; chartRange: { start: number; end: number } | null; onChartRangeChange: (range: { start: number; end: number } | null) => void; priceMode: 'spot' | 'futures'; ignoreOpeningFiveMinutes: boolean; oiCompareStartAt: string | null; compareTimes: string[]; compareStartIndex: number; compareEndIndex: number; chartClickTarget: 'start' | 'end'; onCompareStart: (at: string) => void; onCompareEnd: (at: string) => void; onChartClickTarget: (target: 'start' | 'end') => void; onReplayLatest: () => void; expanded: boolean; barMetric: OIWallBarMetric; setBarMetric: (metric: OIWallBarMetric) => void; oiBuilds?: ReactNode; timelineLength: number; timelineIndex: number; onTimelineIndexChange: (index: number) => void }) {
   const svgRef = useRef<SVGSVGElement>(null)
   const chartCanvasRef = useRef<HTMLDivElement>(null)
   const [chartWidth, setChartWidth] = useState(900)
@@ -201,6 +201,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
   const [selectionDrag, setSelectionDrag] = useState<{ startX: number; endX: number } | null>(null)
   const selectionStartRef = useRef<{ x: number; minute: number } | null>(null)
   const [showGoldenStrikeTimers, setShowGoldenStrikeTimers] = useState(() => localStorage.getItem('hedgewall:oi-wall-golden-timers') !== 'hidden')
+  const [showTotalOiWalls, setShowTotalOiWalls] = useState(() => localStorage.getItem('hedgewall:oi-wall-raw-walls') !== 'hidden')
   const lastGoldenStrike = useRef<{ key: string; at: string; strike: number | null } | null>(null)
   const liveReadout = scalePoints.at(-1)
   useEffect(() => {
@@ -219,9 +220,11 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
   const height = expanded ? 600 : 420
   const left = 48
   const wideProfile = width >= 900
-  const timelineLeft = barMetric === 'total'
-    ? wideProfile ? Math.min(540, Math.max(440, Math.round(width * 0.37))) : Math.min(365, Math.max(320, Math.round(width * 0.27)))
-    : wideProfile ? Math.min(560, Math.max(450, Math.round(width * 0.37))) : Math.min(390, Math.max(320, Math.round(width * 0.27)))
+  const timelineLeft = wideProfile
+    ? Math.min(550, Math.max(450, Math.round(width * 0.37)))
+    : width >= 720
+      ? Math.min(410, Math.max(380, Math.round(width * 0.46)))
+      : Math.min(360, Math.max(250, Math.round(width * 0.56)))
   const right = 68
   const top = 22
   const commodityOiOnly = isCommoditySymbol(symbol)
@@ -477,7 +480,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
   const estimatedWritingNetValue = (row: OIWallProfileRow, at = readout.at) => {
     const call = metricValue(row, 'CE', at)
     const put = metricValue(row, 'PE', at)
-    return call === null && put === null ? null : (put ?? 0) - (call ?? 0)
+    return call === null || put === null ? null : put - call
   }
   const netTotalOiValue = (row: OIWallProfileRow) => row.callOi === null || row.putOi === null ? null : row.putOi - row.callOi
   const selectedStartLabel = oiCompareStartAt ? sessionClockFormatter.format(new Date(oiCompareStartAt)) : ignoreOpeningFiveMinutes ? '09:20' : readout.hasOpeningBaseline ? 'open' : 'first capture'
@@ -497,11 +500,10 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
   const sellerNetOiChange = (row: OIWallProfileRow, weighted = false, at = readout.at) => {
     const callChange = oiChangeFor(row, 'CE', at)
     const putChange = oiChangeFor(row, 'PE', at)
-    return callChange === null && putChange === null
-    ? null
-    : weighted
-      ? (putChange ?? 0) * (row.putLtp ?? 0) - (callChange ?? 0) * (row.callLtp ?? 0)
-      : (putChange ?? 0) - (callChange ?? 0)
+    if (callChange === null || putChange === null) return null
+    if (!weighted) return putChange - callChange
+    if (row.callLtp === null || row.putLtp === null) return null
+    return putChange * row.putLtp - callChange * row.callLtp
   }
   const isOiChangeGoldenMetric = ['change', 'change-5m', 'change-15m', 'change-30m'].includes(barMetric)
   const liveGoldenAt = liveReadout?.at ?? ''
@@ -723,9 +725,10 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       const sellerChangeAt = (row: OIWallProfileRow, weighted: boolean) => {
         const callChange = oiAt(row, 'CE')
         const putChange = oiAt(row, 'PE')
-        return callChange === null && putChange === null ? null
-          : weighted ? (putChange ?? 0) * (row.putLtp ?? 0) - (callChange ?? 0) * (row.callLtp ?? 0)
-            : (putChange ?? 0) - (callChange ?? 0)
+        if (callChange === null || putChange === null) return null
+        if (!weighted) return putChange - callChange
+        if (row.callLtp === null || row.putLtp === null) return null
+        return putChange * row.putLtp - callChange * row.callLtp
       }
       let golden: OIWallProfileRow | null = null
       let goldenValue: number | null = null
@@ -751,11 +754,45 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       const biasVal = isNetDeltaMetric ? netDeltaAt(golden)
         : isOiChangeMetric ? sellerChangeAt(golden, false)
           : isPremiumChangeMetric ? sellerChangeAt(golden, true)
-            : isTotalOiMetric ? sellerChangeAt(golden, false)
-              : barMetric === 'writing' ? (() => { const c = writingAt(golden, 'CE'); const p = writingAt(golden, 'PE'); return c === null && p === null ? null : (p ?? 0) - (c ?? 0) })()
+            : isTotalOiMetric ? netTotalOiValue(golden)
+              : barMetric === 'writing' ? (() => { const c = writingAt(golden, 'CE'); const p = writingAt(golden, 'PE'); return c === null || p === null ? null : p - c })()
                 : null
       const bias: 'bullish' | 'bearish' | 'neutral' = biasVal == null || biasVal === 0 ? 'neutral' : biasVal > 0 ? 'bullish' : 'bearish'
-      return [{ strike: golden.strike, start, end, at: point.at, atMs: pointMs, value: goldenValue, bias }]
+      const driverCall = barMetric === 'net-delta-5m'
+        ? oiChange5mByAt.get(point.at)?.get(`${golden.strike}:CE`) ?? null
+        : barMetric === 'net-delta-30m'
+          ? oiChange30mByAt.get(point.at)?.get(`${golden.strike}:CE`) ?? null
+          : oiAt(golden, 'CE')
+      const driverPut = barMetric === 'net-delta-5m'
+        ? oiChange5mByAt.get(point.at)?.get(`${golden.strike}:PE`) ?? null
+        : barMetric === 'net-delta-30m'
+          ? oiChange30mByAt.get(point.at)?.get(`${golden.strike}:PE`) ?? null
+          : oiAt(golden, 'PE')
+      const fmtDelta = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v) > 0 && Math.abs(v) < 500 ? '<1k' : `${Math.round(Math.abs(v) / 1_000).toLocaleString('en-IN')}k`}`
+      let driverTag: string | null = null
+      let driverDetail: string | null = null
+      if (driverCall !== null && driverPut !== null && bias !== 'neutral') {
+        if (bias === 'bullish') {
+          const add = Math.max(0, driverPut)
+          const unwind = Math.max(0, -driverCall)
+          if (add > 0 || unwind > 0) {
+            driverTag = add > 0 && unwind > 0
+              ? (add >= unwind * 1.6 ? 'PE BUILDUP' : unwind >= add * 1.6 ? 'CE UNWIND' : 'PE+ / CE−')
+              : add > 0 ? 'PE BUILDUP' : 'CE UNWIND'
+            driverDetail = `${driverTag === 'PE BUILDUP' ? 'Fresh Put buildup' : driverTag === 'CE UNWIND' ? 'Call unwinding' : 'Put buildup + Call unwind'} (PE ${fmtDelta(driverPut)} · CE ${fmtDelta(driverCall)})`
+          }
+        } else {
+          const add = Math.max(0, driverCall)
+          const unwind = Math.max(0, -driverPut)
+          if (add > 0 || unwind > 0) {
+            driverTag = add > 0 && unwind > 0
+              ? (add >= unwind * 1.6 ? 'CE BUILDUP' : unwind >= add * 1.6 ? 'PE UNWIND' : 'CE+ / PE−')
+              : add > 0 ? 'CE BUILDUP' : 'PE UNWIND'
+            driverDetail = `${driverTag === 'CE BUILDUP' ? 'Fresh Call buildup' : driverTag === 'PE UNWIND' ? 'Put unwinding' : 'Call buildup + Put unwind'} (CE ${fmtDelta(driverCall)} · PE ${fmtDelta(driverPut)})`
+          }
+        }
+      }
+      return [{ strike: golden.strike, start, end, at: point.at, atMs: pointMs, value: goldenValue, bias, driverTag, driverDetail }]
     })
     return { allGoldenStrikeSegments: segments }
   }, [scalePoints, scaleTimesMs, selectableMinutes, barMetric, compareStartMs, ignoreOpeningFiveMinutes, oiChange5mByAt, oiChange15mByAt, oiChange30mByAt, isNetDeltaMetric, isOiChangeMetric, isPremiumChangeMetric, isTotalOiMetric])
@@ -775,6 +812,8 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
         previous.at = seg.at
         previous.atMs = seg.atMs
         previous.value = seg.value
+        previous.driverTag = seg.driverTag
+        previous.driverDetail = seg.driverDetail
         previous.durationMinutes = Math.max(1, Math.round(previous.end - previous.start))
       } else {
         zones.push({ ...seg, end, durationMinutes: Math.max(1, Math.round(end - seg.start)) })
@@ -803,7 +842,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
     return `Strike ${row.strike.toLocaleString('en-IN')}`
   }
   const selectedMetricLabel = isNetDeltaMetric ? `net initiated Δ ${netDeltaMetricLabel}` : barMetric === 'total' ? 'total OI' : isOiChangeMetric ? `seller-perspective OI change ${oiChangeLabel}` : isPremiumChangeMetric ? `premium-weighted OI change ${oiChangeLabel}` : `estimated short buildup since ${writingBaselinePoint ? sessionClockFormatter.format(new Date(writingBaselinePoint.at)) : selectedStartLabel}`
-  const goldenBiasLabel = isTotalOiMetric ? `seller-side OI change ${oiChangeLabel}` : selectedMetricLabel
+  const goldenBiasLabel = isTotalOiMetric ? 'net raw OI (PE − CE)' : selectedMetricLabel
   const profileMaxOi = Math.max(1, ...profile.flatMap((row) => [metricMagnitude(row, 'CE'), metricMagnitude(row, 'PE')]))
   const wallStrength = (row: OIWallProfileRow) => isNetDeltaMetric
     ? Math.abs(netDeltaValue(row) ?? 0)
@@ -827,9 +866,9 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
     if (isSellerOiMetric) {
       const call = metricValue(row, 'CE')
       const put = metricValue(row, 'PE')
-      if (call === null && put === null) return 'balanced'
+      if (call === null || put === null) return 'balanced'
       // Seller-side OI read: call OI falling or put OI rising leans bullish.
-      const sellerBias = (call === null ? 0 : -call) + (put ?? 0)
+      const sellerBias = put - call
       return sellerBias > 0 ? 'bullish' : sellerBias < 0 ? 'bearish' : 'balanced'
     }
     if (barMetric === 'writing') {
@@ -853,13 +892,13 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       : isPremiumChangeMetric
           ? `${wallSideClass(row)} estimated premium value of OI change ${oiChangeLabel} · CE ${premiumOiChange(row, 'CE') === null ? 'unavailable' : formatPremiumValue(premiumOiChange(row, 'CE')!)} · PE ${premiumOiChange(row, 'PE') === null ? 'unavailable' : formatPremiumValue(premiumOiChange(row, 'PE')!)}`
           : `estimated short buildup since selected start · CE ${metricValue(row, 'CE') == null ? 'unavailable' : `${formatCr(metricValue(row, 'CE')!)} Cr`} · PE ${metricValue(row, 'PE') == null ? 'unavailable' : `${formatCr(metricValue(row, 'PE')!)} Cr`}`
-  const profileCenter = left + (wideProfile ? 68 : 56)
-  const profileMaxWidth = wideProfile ? 56 : 40
-  const netReadoutX = profileCenter + profileMaxWidth + 16
+  const profileCenter = left + (wideProfile ? 68 : 50)
+  const profileMaxWidth = wideProfile ? 56 : 36
+  const netReadoutX = profileCenter + profileMaxWidth + (wideProfile ? 16 : 14)
   // Keep numeric columns centered in their own space, away from strike labels.
   // Four/five digit values (for example, -33,192k) need more horizontal room.
-  const maxOiColumnX = timelineLeft - (barMetric === 'total' ? 140 : 58)
-  const peakOiColumnX = timelineLeft - 128
+  const maxOiColumnX = timelineLeft - (wideProfile ? 134 : 118)
+  const peakOiColumnX = timelineLeft - (wideProfile ? 134 : 118)
   const signedCr = (value: number) => `${value > 0 ? '+' : ''}${formatCr(value)}`
   const formatOiUnits = (value: number) => Math.abs(value) > 0 && Math.abs(value) < 1e6
     ? '<0.1Cr'
@@ -1031,6 +1070,97 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
     }
     return [makeCard('CE'), makeCard('PE')]
   }, [expiryContext, readout, profile, barMetric, oiCompareStartAt, oiChange5mByAt, oiChange15mByAt, oiChange30mByAt, deltaBaselineByStrike, writingBaselineByStrike, gammaExposureByStrike])
+  const rawOiWalls = useMemo(() => {
+    if (!profile.length) return { callWall: null as OIWallProfileRow | null, putWall: null as OIWallProfileRow | null }
+    const spot = readout.spot
+    const callPool = spot !== null ? profile.filter((row) => row.strike >= spot && row.callOi !== null && row.callOi > 0) : []
+    const putPool = spot !== null ? profile.filter((row) => row.strike <= spot && row.putOi !== null && row.putOi > 0) : []
+    const callWall = (callPool.length ? callPool : profile.filter((row) => row.callOi !== null && row.callOi > 0))
+      .slice().sort((a, b) => (b.callOi ?? 0) - (a.callOi ?? 0))[0] ?? null
+    const putWall = (putPool.length ? putPool : profile.filter((row) => row.putOi !== null && row.putOi > 0))
+      .slice().sort((a, b) => (b.putOi ?? 0) - (a.putOi ?? 0))[0] ?? null
+    return { callWall, putWall }
+  }, [profile, readout.spot])
+  const wallTestScorecard = useMemo(() => {
+    type WallTestEvent = {
+      index: number
+      at: string
+      role: 'Put Wall' | 'Call Wall' | 'Golden'
+      strike: number
+      touchSpot: number
+      expectedDir: 'support' | 'resistance'
+      delta5m: number | null
+      delta15m: number | null
+      outcome: 'held' | 'broke' | 'testing'
+    }
+    if (points.length < 2) return { events: [] as WallTestEvent[], held: 0, broke: 0, testing: 0 }
+    const strikes = (points.at(-1)?.profile ?? []).map((row) => row.strike).sort((a, b) => a - b)
+    const gaps = strikes.slice(1).map((strike, idx) => strike - strikes[idx]!)
+    const strikeStep = gaps.length ? Math.min(...gaps) : 50
+    const goldenByAt = new Map(allGoldenStrikeSegments.map((seg) => [seg.at, seg]))
+    const lastTestByKey = new Map<string, number>()
+    const events: WallTestEvent[] = []
+    for (let i = 0; i < points.length; i += 1) {
+      const point = points[i]!
+      if (point.spot === null || !Number.isFinite(point.spot)) continue
+      const spot = point.spot
+      const pointMs = pointTimesMs[i]!
+      const pProfile = point.profile
+      const putPool = pProfile.filter((row) => row.strike <= spot && row.putOi !== null && row.putOi > 0)
+      const callPool = pProfile.filter((row) => row.strike >= spot && row.callOi !== null && row.callOi > 0)
+      const putWall = (putPool.length ? putPool : pProfile.filter((row) => row.putOi !== null && row.putOi > 0))
+        .slice().sort((a, b) => (b.putOi ?? 0) - (a.putOi ?? 0))[0]
+      const callWall = (callPool.length ? callPool : pProfile.filter((row) => row.callOi !== null && row.callOi > 0))
+        .slice().sort((a, b) => (b.callOi ?? 0) - (a.callOi ?? 0))[0]
+      const goldenSeg = goldenByAt.get(point.at)
+      const candidates: Array<{ role: WallTestEvent['role']; strike: number; expectedDir: 'support' | 'resistance' }> = []
+      if (putWall) candidates.push({ role: 'Put Wall', strike: putWall.strike, expectedDir: 'support' })
+      if (callWall) candidates.push({ role: 'Call Wall', strike: callWall.strike, expectedDir: 'resistance' })
+      if (goldenSeg && goldenSeg.bias !== 'neutral') {
+        candidates.push({ role: 'Golden', strike: goldenSeg.strike, expectedDir: goldenSeg.bias === 'bullish' ? 'support' : 'resistance' })
+      }
+      for (const candidate of candidates) {
+        if (Math.abs(spot - candidate.strike) > strikeStep) continue
+        const cooldownKey = `${candidate.role}:${candidate.strike}`
+        const lastAt = lastTestByKey.get(cooldownKey)
+        if (lastAt !== undefined && pointMs - lastAt < 10 * 60_000) continue
+        lastTestByKey.set(cooldownKey, pointMs)
+        const findSpotAt = (targetMs: number) => {
+          const idx = lowerBoundMs(pointTimesMs, targetMs)
+          for (let k = idx; k < points.length; k += 1) {
+            if (points[k]!.spot !== null) return { idx: k, spot: points[k]!.spot! }
+          }
+          return null
+        }
+        const at5m = findSpotAt(pointMs + 5 * 60_000)
+        const at15m = findSpotAt(pointMs + 15 * 60_000)
+        const delta5m = at5m ? at5m.spot - spot : null
+        const delta15m = at15m ? at15m.spot - spot : null
+        let lastValidSpot = spot
+        let lastValidMs = pointMs
+        for (let k = points.length - 1; k > i; k -= 1) {
+          if (points[k]!.spot !== null) { lastValidSpot = points[k]!.spot!; lastValidMs = pointTimesMs[k]!; break }
+        }
+        const evalSpot = at15m?.spot ?? at5m?.spot ?? lastValidSpot
+        const elapsedMin = Math.max(0, Math.round(((at15m ? pointTimesMs[at15m.idx]! : at5m ? pointTimesMs[at5m.idx]! : lastValidMs) - pointMs) / 60_000))
+        let outcome: WallTestEvent['outcome'] = 'testing'
+        if (elapsedMin >= 5) {
+          if (candidate.expectedDir === 'support') {
+            outcome = evalSpot < candidate.strike - 0.75 * strikeStep ? 'broke' : 'held'
+          } else {
+            outcome = evalSpot > candidate.strike + 0.75 * strikeStep ? 'broke' : 'held'
+          }
+        }
+        events.push({ index: i, at: point.at, role: candidate.role, strike: candidate.strike, touchSpot: spot, expectedDir: candidate.expectedDir, delta5m, delta15m, outcome })
+      }
+    }
+    return {
+      events: events.slice().reverse(),
+      held: events.filter((e) => e.outcome === 'held').length,
+      broke: events.filter((e) => e.outcome === 'broke').length,
+      testing: events.filter((e) => e.outcome === 'testing').length,
+    }
+  }, [points, pointTimesMs, allGoldenStrikeSegments])
   const { priceLinePath, initiatedDeltaLinePath, samplePosPath, sampleNegPath } = useMemo(() => {
     const indexes: number[] = []
     let before: number | null = null
@@ -1157,7 +1287,10 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
         {measureFamily === 'change' && <button type="button" className={activeWindow === '15m' ? 'active' : ''} aria-pressed={activeWindow === '15m'} onClick={() => setBarMetric('change-15m')}>15m</button>}
         <button type="button" className={activeWindow === '30m' ? 'active' : ''} aria-pressed={activeWindow === '30m'} onClick={() => setBarMetric(measureFamily === 'change' ? 'change-30m' : measureFamily === 'net-delta' ? 'net-delta-30m' : 'premium-change-30m')}>30m</button>
       </div>}
-      {!commodityOiOnly && <button type="button" className={`oi-wall-timer-toggle${showGoldenStrikeTimers ? ' active' : ''}`} aria-pressed={showGoldenStrikeTimers} onClick={() => { const next = !showGoldenStrikeTimers; setShowGoldenStrikeTimers(next); localStorage.setItem('hedgewall:oi-wall-golden-timers', next ? 'visible' : 'hidden') }}>Golden timers {showGoldenStrikeTimers ? 'On' : 'Off'}</button>}
+      <div className="oi-wall-metric-toggles">
+        {!isTotalOiMetric && <button type="button" className={`oi-wall-timer-toggle${showTotalOiWalls ? ' active' : ''}`} aria-pressed={showTotalOiWalls} onClick={() => { const next = !showTotalOiWalls; setShowTotalOiWalls(next); localStorage.setItem('hedgewall:oi-wall-raw-walls', next ? 'visible' : 'hidden') }}>Total OI walls {showTotalOiWalls ? 'On' : 'Off'}</button>}
+        {!commodityOiOnly && <button type="button" className={`oi-wall-timer-toggle${showGoldenStrikeTimers ? ' active' : ''}`} aria-pressed={showGoldenStrikeTimers} onClick={() => { const next = !showGoldenStrikeTimers; setShowGoldenStrikeTimers(next); localStorage.setItem('hedgewall:oi-wall-golden-timers', next ? 'visible' : 'hidden') }}>Golden timers {showGoldenStrikeTimers ? 'On' : 'Off'}</button>}
+      </div>
     </div>
 
     <div className="oi-wall-replay-bar" role="group" aria-label="Replay and zoom controls">
@@ -1204,9 +1337,21 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       {!commodityOiOnly && sampleNegPath && <path d={sampleNegPath} className="timeline-sample-delta-path negative" />}
       {goldenStrikeZones.map((zone, index) => <g key={`golden-strike-zone-${zone.strike}-${zone.start}-${index}`} className="oi-wall-golden-zone">
         <line x1={xAtMinute(zone.start)} x2={xAtMinute(zone.end)} y1={y(chartStrike(zone.strike))} y2={y(chartStrike(zone.strike))} className={`oi-wall-golden-halo ${zone.bias}${index === goldenStrikeZones.length - 1 ? ' active' : ''}`} />
-        {showGoldenStrikeTimers && index === goldenStrikeZones.length - 1 && <text x={xAtMinute((zone.start + zone.end) / 2)} y={y(chartStrike(zone.strike)) - 8} textAnchor="middle" className={`oi-wall-golden-duration ${zone.bias}`}>{zone.durationMinutes}</text>}
-        <title>{`${zone.strike.toLocaleString('en-IN')} was the strongest strike for selected metric (${selectedMetricLabel}) · halo bias from ${goldenBiasLabel}: ${zone.bias} · active for ${zone.durationMinutes} min through ${formatIstClock(zone.at)} IST`}</title>
+        {showGoldenStrikeTimers && index === goldenStrikeZones.length - 1 && <text x={xAtMinute((zone.start + zone.end) / 2)} y={y(chartStrike(zone.strike)) - 8} textAnchor="middle" className={`oi-wall-golden-duration ${zone.bias}`}>{zone.durationMinutes}m{zone.driverTag ? ` · ${zone.driverTag}` : ''}</text>}
+        <title>{`${zone.strike.toLocaleString('en-IN')} was the strongest strike for selected metric (${selectedMetricLabel}) · halo bias from ${goldenBiasLabel}: ${zone.bias}${zone.driverDetail ? ` · ${zone.driverDetail}` : ''} · active for ${zone.durationMinutes} min through ${formatIstClock(zone.at)} IST`}</title>
       </g>)}
+      {!isTotalOiMetric && showTotalOiWalls && <>
+        {rawOiWalls.callWall && <g className="oi-wall-raw-anchor call">
+          <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.callWall.strike))} y2={y(chartStrike(rawOiWalls.callWall.strike))} />
+          <text x={timelineLeft + 6} y={y(chartStrike(rawOiWalls.callWall.strike)) - 4}>{`CE WALL ${formatOiUnits(rawOiWalls.callWall.callOi ?? 0)}`}</text>
+          <title>{`Total OI Call Wall at ${rawOiWalls.callWall.strike.toLocaleString('en-IN')}: CE ${formatOi(rawOiWalls.callWall.callOi)} · PE ${formatOi(rawOiWalls.callWall.putOi)}`}</title>
+        </g>}
+        {rawOiWalls.putWall && <g className="oi-wall-raw-anchor put">
+          <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.putWall.strike))} y2={y(chartStrike(rawOiWalls.putWall.strike))} />
+          <text x={timelineLeft + 6} y={y(chartStrike(rawOiWalls.putWall.strike)) + (rawOiWalls.callWall?.strike === rawOiWalls.putWall.strike ? 10 : -4)}>{`PE WALL ${formatOiUnits(rawOiWalls.putWall.putOi ?? 0)}`}</text>
+          <title>{`Total OI Put Wall at ${rawOiWalls.putWall.strike.toLocaleString('en-IN')}: PE ${formatOi(rawOiWalls.putWall.putOi)} · CE ${formatOi(rawOiWalls.putWall.callOi)}`}</title>
+        </g>}
+      </>}
       {!commodityOiOnly && <text x={width - right + 5} y={top - 6} textAnchor="start" className="oi-wall-delta-axis-label">Δ Cr</text>}
       <text x={profileCenter} y={top - 6} textAnchor="middle" className="oi-wall-profile-heading">{isNetDeltaMetric ? `NET Δ${barMetric === 'net-delta-5m' ? ' · 5M' : barMetric === 'net-delta-30m' ? ' · 30M' : ''} (Cr)` : barMetric === 'writing' ? 'BUILDUP (Cr)' : isPremiumChangeMetric ? `OI PREMIUM Δ${barMetric === 'premium-change-30m' ? ' · 30M' : ''} (₹ Cr)` : isOiChangeMetric ? `OI Δ${barMetric === 'change-5m' ? ' · 5M' : barMetric === 'change-15m' ? ' · 15M' : barMetric === 'change-30m' ? ' · 30M' : ''} (k)` : 'OI (Cr)'}</text>
       <text x={profileCenter} y={top + 5} textAnchor="middle" className="oi-wall-profile-scale">{isNetDeltaMetric ? `Bearish ← · → Bullish · ${netDeltaMetricLabel}` : 'Call ← · → Put'}</text>
@@ -1275,8 +1420,8 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
           return <line key={side} x1={x1} x2={x2} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className={`oi-wall-profile-bar ${barClass}${value < 0 ? ' reduced' : ''}`} style={{ strokeWidth: `${1.15 + 2.25 * Math.sqrt(Math.abs(value) / profileMaxOi)}px`, opacity: .65 + .35 * Math.sqrt(Math.abs(value) / profileMaxOi) }}><title>{`${sideName} ${barMetric === 'total' ? 'OI' : isOiChangeMetric ? `OI change ${oiChangeLabel} · ${barClass} seller read` : isPremiumChangeMetric ? `estimated premium value of OI change ${oiChangeLabel}` : `estimated short buildup since ${writingBaselinePoint ? formatIstClock(writingBaselinePoint.at) : selectedStartLabel}`} at ${row.strike.toLocaleString('en-IN')}: ${formatBarValue(value)} · current OI ${formatOi(oi)} · OI change ${change === null ? 'unavailable' : formatOiChange(change)} · LTP ₹${(side === 'CE' ? row.callLtp : row.putLtp)?.toLocaleString('en-IN', { maximumFractionDigits: 2 }) ?? 'unavailable'} · session estimated short buildup ${buildup === null ? 'unavailable' : `${formatCr(buildup)} Cr`}`}</title></line>
         })}
         <text x={timelineLeft - 6} y={y(chartStrike(row.strike)) + 3} textAnchor="end" className={`oi-wall-profile-strike${strongestPositive?.strike === row.strike ? ' top-positive' : ''}${strongestNegative?.strike === row.strike ? ' top-negative' : ''}${strongestAbsolute?.strike === row.strike ? ' top-absolute' : ''}`}><title>{strikeHighlightTitle(row)}</title>{row.strike.toLocaleString('en-IN')}</text>
-        {gammaWallStrikes.callWall === row.strike && <text x={timelineLeft - 74} y={y(chartStrike(row.strike)) + 3} textAnchor="end" className="oi-wall-gamma-wall-tag call"><title>{`Call gamma wall · strongest positive net gamma exposure at replay ${formatIstClock(readout.at)} IST: ${formatCr(gammaExposureByStrike.get(row.strike)!.netCr)} Cr per 1% move`}</title>Call γ</text>}
-        {gammaWallStrikes.putWall === row.strike && <text x={timelineLeft - 74} y={y(chartStrike(row.strike)) + 3} textAnchor="end" className="oi-wall-gamma-wall-tag put"><title>{`Put gamma wall · strongest negative net gamma exposure at replay ${formatIstClock(readout.at)} IST: ${formatCr(gammaExposureByStrike.get(row.strike)!.netCr)} Cr per 1% move`}</title>Put γ</text>}
+        {gammaWallStrikes.callWall === row.strike && <text x={timelineLeft - (wideProfile ? 60 : 56)} y={y(chartStrike(row.strike)) + 3} textAnchor="end" className="oi-wall-gamma-wall-tag call"><title>{`Call gamma wall · strongest positive net gamma exposure at replay ${formatIstClock(readout.at)} IST: ${formatCr(gammaExposureByStrike.get(row.strike)!.netCr)} Cr per 1% move`}</title>Call γ</text>}
+        {gammaWallStrikes.putWall === row.strike && <text x={timelineLeft - (wideProfile ? 60 : 56)} y={y(chartStrike(row.strike)) + 3} textAnchor="end" className="oi-wall-gamma-wall-tag put"><title>{`Put gamma wall · strongest negative net gamma exposure at replay ${formatIstClock(readout.at)} IST: ${formatCr(gammaExposureByStrike.get(row.strike)!.netCr)} Cr per 1% move`}</title>Put γ</text>}
         <line x1={timelineLeft - 4} x2={timelineLeft} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className="oi-wall-profile-tick"><title>{`Strike ${row.strike.toLocaleString('en-IN')}`}</title></line>
       </g>)}
       {profile.map((row) => {
@@ -1318,6 +1463,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       <span><i className="initiated-delta"/> Initiated Δ · since {aggregateDeltaBaselineIndex >= 0 ? formatIstClock(scalePoints[aggregateDeltaBaselineIndex]!.at) : selectedStartLabel}</span>
       <span><i className="sample-positive"/> Sample Δ</span>
       <span><i className="golden-strike-halo bullish"/> Bullish <i className="golden-strike-halo bearish"/> Bearish golden strike</span>
+      {!isTotalOiMetric && showTotalOiWalls && <span><i className="raw-oi-wall"/> Total OI walls</span>}
       {isNetDeltaMetric
         ? <><span><i className="net-bearish"/> Net Δ −</span><span><i className="net-bullish"/> Net Δ +</span></>
         : isSellerOiMetric
@@ -1348,6 +1494,40 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplaySte
       <div><small>Largest short buildup · last 5 min</small>{recentShortBuildupStatus === 'history' ? <span>Need 5 min history</span> : recentShortBuildupStatus === 'gap' ? <span>Gap in 5m window</span> : recentShortBuildup.length ? recentShortBuildup.map((row) => <span className={row.optionType === 'CE' ? 'call' : 'put'} key={`${row.strike}:${row.optionType}`}>Short {row.optionType} {row.strike.toLocaleString('en-IN')} · {formatCr(row.deltaCr)} Cr</span>) : <span>No short buildup in window</span>}<span>OI up, spot-adj premium down</span></div>
       </>}
     </div>
+
+    <details className="card oi-wall-scorecard">
+      <summary>
+        <strong>Wall-test replay scorecard</strong>
+        <span>
+          {wallTestScorecard.events.length
+            ? `${wallTestScorecard.events.length} tests · `
+            : 'No ±1 strike wall tests through replay time · '}
+          {wallTestScorecard.events.length > 0 && <>
+            <b className="held">{wallTestScorecard.held} held</b>{' · '}
+            <b className="broke">{wallTestScorecard.broke} broke</b>
+            {wallTestScorecard.testing > 0 ? <> · <b className="testing">{wallTestScorecard.testing} testing</b></> : null}
+          </>}
+        </span>
+        <small>Click a row to replay</small>
+      </summary>
+      {wallTestScorecard.events.length > 0 && <div className="oi-wall-scorecard-table-wrap">
+        <table className="oi-wall-scorecard-table">
+          <thead><tr><th>IST</th><th>Level</th><th>Strike</th><th>Touch Spot</th><th>5m Δ</th><th>15m Δ</th><th>Outcome</th></tr></thead>
+          <tbody>{wallTestScorecard.events.map((event) => {
+            const fmtMove = (v: number | null) => v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(0)} pts`
+            return <tr key={`${event.at}:${event.role}:${event.strike}`} className="oi-wall-scorecard-row" onClick={() => onReplayAt?.(event.at)} title={`Jump replay to ${formatIstClock(event.at)} IST`}>
+              <td><button type="button" className="pin-log-time" onClick={(e) => { e.stopPropagation(); onReplayAt?.(event.at) }}>{formatIstClock(event.at)}</button></td>
+              <td>{event.role}</td>
+              <td>{event.strike.toLocaleString('en-IN')}</td>
+              <td>{event.touchSpot.toLocaleString('en-IN', { maximumFractionDigits: 1 })}</td>
+              <td className={event.delta5m === null ? '' : event.delta5m > 0 ? 'positive' : event.delta5m < 0 ? 'negative' : ''}>{fmtMove(event.delta5m)}</td>
+              <td className={event.delta15m === null ? '' : event.delta15m > 0 ? 'positive' : event.delta15m < 0 ? 'negative' : ''}>{fmtMove(event.delta15m)}</td>
+              <td><span className={`oi-wall-scorecard-badge ${event.outcome}`}>{event.outcome}</span></td>
+            </tr>
+          })}</tbody>
+        </table>
+      </div>}
+    </details>
   </div>
 }
 
@@ -2443,7 +2623,7 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
           </div>
         </div>
         {visibleHistory.length ? <>
-          <OIWallReplay key={symbol} points={visibleHistory} scalePoints={points} snapshots={snapshots} selectPoint={(index) => { const point = points[index]; if (!point) return; if (chartClickTarget === 'start') selectCompareStart(point.at); else selectCompareEnd(point.at) }} onReplayStep={setReplayStep} canReplayBack={canReplayBack} canReplayForward={canReplayForward} initiatedDeltaSeries={visibleDelta} scaleInitiatedDeltaSeries={data?.flow ?? []} symbol={symbol} session={selectedSession} onNotification={onNotification} isLive={active && selectedSession === latestSession} followingLatest={replayAt === null} chartRange={chartRange} onChartRangeChange={setChartRange} priceMode={priceMode} ignoreOpeningFiveMinutes={ignoreOpeningFiveMinutes} oiCompareStartAt={oiCompareStart} compareTimes={availableReplayTimes} compareStartIndex={compareStartIndex} compareEndIndex={compareEndIndex} chartClickTarget={chartClickTarget} onCompareStart={selectCompareStart} onCompareEnd={selectCompareEnd} onChartClickTarget={setChartClickTarget} onReplayLatest={() => setReplayAt(null)} expanded={expanded} barMetric={barMetric} setBarMetric={setBarMetric} timelineLength={timeline.length} timelineIndex={activeTimelineIndex} onTimelineIndexChange={(index) => setReplayAt(index >= timeline.length - 1 ? null : timeline[index] ?? null)} oiBuilds={<OIBuildsTab key={`oi-builds-${symbol}`} active={active} embedded linkedSymbol={symbol} linkedSession={selectedSession} linkedSnapshots={snapshots} linkedStartAt={['change', 'premium-change', 'writing'].includes(barMetric) && oiCompareStartOverride ? oiCompareStart : null} linkedEndAt={targetAt} linkedPeriod={barMetric === 'change-5m' || barMetric === 'net-delta-5m' ? 5 : barMetric === 'change-15m' ? 15 : ['change-30m', 'premium-change-30m', 'net-delta-30m'].includes(barMetric) ? 30 : 'open'} />} />
+          <OIWallReplay key={symbol} points={visibleHistory} scalePoints={points} snapshots={snapshots} selectPoint={(index) => { const point = points[index]; if (!point) return; if (chartClickTarget === 'start') selectCompareStart(point.at); else selectCompareEnd(point.at) }} onReplayAt={(at) => setReplayAt(at === timeline.at(-1) ? null : at)} onReplayStep={setReplayStep} canReplayBack={canReplayBack} canReplayForward={canReplayForward} initiatedDeltaSeries={visibleDelta} scaleInitiatedDeltaSeries={data?.flow ?? []} symbol={symbol} session={selectedSession} onNotification={onNotification} isLive={active && selectedSession === latestSession} followingLatest={replayAt === null} chartRange={chartRange} onChartRangeChange={setChartRange} priceMode={priceMode} ignoreOpeningFiveMinutes={ignoreOpeningFiveMinutes} oiCompareStartAt={oiCompareStart} compareTimes={availableReplayTimes} compareStartIndex={compareStartIndex} compareEndIndex={compareEndIndex} chartClickTarget={chartClickTarget} onCompareStart={selectCompareStart} onCompareEnd={selectCompareEnd} onChartClickTarget={setChartClickTarget} onReplayLatest={() => setReplayAt(null)} expanded={expanded} barMetric={barMetric} setBarMetric={setBarMetric} timelineLength={timeline.length} timelineIndex={activeTimelineIndex} onTimelineIndexChange={(index) => setReplayAt(index >= timeline.length - 1 ? null : timeline[index] ?? null)} oiBuilds={<OIBuildsTab key={`oi-builds-${symbol}`} active={active} embedded linkedSymbol={symbol} linkedSession={selectedSession} linkedSnapshots={snapshots} linkedStartAt={['change', 'premium-change', 'writing'].includes(barMetric) && oiCompareStartOverride ? oiCompareStart : null} linkedEndAt={targetAt} linkedPeriod={barMetric === 'change-5m' || barMetric === 'net-delta-5m' ? 5 : barMetric === 'change-15m' ? 15 : ['change-30m', 'premium-change-30m', 'net-delta-30m'].includes(barMetric) ? 30 : 'open'} />} />
         </> : <p className="context-empty oi-wall-empty">{message}</p>}
       </section>
     })}</div>

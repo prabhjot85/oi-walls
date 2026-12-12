@@ -14,8 +14,13 @@ export function getIndstocksAuthState(): IndstocksAuthState {
   return indstocksAuthState
 }
 
+const requestedPort = parseInt(process.env.PORT ?? '3000', 10)
+const defaultAppPort = parseInt(process.env.DEFAULT_APP_PORT ?? '3000', 10)
+
 export const config = {
-  port: parseInt(process.env.PORT ?? '3000', 10),
+  port: process.env.NGINX_PORT && process.env.PORT === process.env.NGINX_PORT
+    ? (Number.isFinite(defaultAppPort) ? defaultAppPort : 3000)
+    : (Number.isFinite(requestedPort) ? requestedPort : 3000),
   // MCX capture stays off until the provider publishes active option and futures contracts.
   mcxCaptureEnabled: process.env.MCX_CAPTURE_ENABLED === 'true',
 
