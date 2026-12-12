@@ -5,6 +5,12 @@ import { playAlertSound } from './utils/alertSound'
 import './index.css'
 
 type DashboardPage = 'positioning' | 'pricedelta' | 'oiwalls' | 'oibuilds' | 'setups' | 'ironfly' | 'pinbreak'
+const DASHBOARD_PAGES: DashboardPage[] = ['positioning', 'pricedelta', 'oiwalls', 'oibuilds', 'setups', 'ironfly', 'pinbreak']
+
+function pageFromUrl(): DashboardPage {
+  const value = new URLSearchParams(window.location.search).get('tab')
+  return DASHBOARD_PAGES.includes(value as DashboardPage) ? value as DashboardPage : 'positioning'
+}
 
 const MemoPositioningTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PositioningTab')).PositioningTab })))
 const MemoPriceDeltaTab = memo(lazy(async () => ({ default: (await import('./components/positioning/PriceDeltaTab')).PriceDeltaTab })))
@@ -24,8 +30,8 @@ function isAllowedNotification(item: Pick<AppNotification, 'key' | 'tab' | 'inst
 }
 
 export default function App() {
-  const [page, setPage] = useState<DashboardPage>('positioning')
-  const [mountedPages, setMountedPages] = useState<Set<DashboardPage>>(() => new Set(['positioning']))
+  const [page, setPage] = useState<DashboardPage>(pageFromUrl)
+  const [mountedPages, setMountedPages] = useState<Set<DashboardPage>>(() => new Set(['positioning', pageFromUrl()]))
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [notificationHistory, setNotificationHistory] = useState<AppNotification[]>([])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
@@ -72,8 +78,20 @@ export default function App() {
   }, [])
   const positioningPendingCount = useMemo(() => notifications.filter(({ tab }) => tab === 'positioning').length, [notifications])
   const navigateTo = useCallback((nextPage: DashboardPage) => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('tab', nextPage)
+    window.history.pushState(null, '', url)
     setMountedPages((current) => current.has(nextPage) ? current : new Set(current).add(nextPage))
     setPage(nextPage)
+  }, [])
+  useEffect(() => {
+    const onPopState = () => {
+      const nextPage = pageFromUrl()
+      setMountedPages((current) => current.has(nextPage) ? current : new Set(current).add(nextPage))
+      setPage(nextPage)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
   }, [])
   const openOiWallInstrument = useCallback((instrument: InstrumentSymbol) => {
     navigateTo('oiwalls')

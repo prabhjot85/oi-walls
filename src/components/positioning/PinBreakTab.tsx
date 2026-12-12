@@ -36,6 +36,21 @@ const sessionSecondsMs = (ms: number): number => {
 const OI_WALL_SHORT_BUILD_WINDOW_MS = 5 * 60_000
 const OI_WALL_SHORT_BUILD_MAX_BASELINE_AGE_MS = OI_WALL_SHORT_BUILD_WINDOW_MS + 2 * 60_000
 type OIWallBarMetric = 'total' | 'change' | 'change-5m' | 'change-15m' | 'change-30m' | 'premium-change' | 'premium-change-30m' | 'writing' | 'net-delta' | 'net-delta-5m' | 'net-delta-30m'
+const OI_WALL_BAR_METRICS: OIWallBarMetric[] = ['total', 'change', 'change-5m', 'change-15m', 'change-30m', 'premium-change', 'premium-change-30m', 'writing', 'net-delta', 'net-delta-5m', 'net-delta-30m']
+
+function initialOiWallUrlState() {
+  const query = new URLSearchParams(window.location.search)
+  const requestedSymbol = query.get('symbol') as InstrumentSymbol | null
+  const validSymbols = [...INDEX_SYMBOLS, ...STOCK_SYMBOLS, ...COMMODITY_SYMBOLS] as InstrumentSymbol[]
+  const symbol = requestedSymbol && validSymbols.includes(requestedSymbol) ? requestedSymbol : 'NIFTY'
+  const requestedMetric = query.get('metric') as OIWallBarMetric | null
+  return {
+    symbol,
+    metric: requestedMetric && OI_WALL_BAR_METRICS.includes(requestedMetric) ? requestedMetric : 'change' as OIWallBarMetric,
+    session: query.get('session') ?? '',
+    at: query.get('at') && Number.isFinite(Date.parse(query.get('at')!)) ? query.get('at') : null,
+  }
+}
 
 function lowerBoundMs(timesMs: readonly number[], targetMs: number): number {
   let low = 0
@@ -225,7 +240,8 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
     : width >= 720
       ? Math.min(410, Math.max(380, Math.round(width * 0.46)))
       : Math.min(360, Math.max(250, Math.round(width * 0.56)))
-  const right = 68
+  // Reserve a right-side annotation gutter so price and wall pills stay outside the trace.
+  const right = 154
   const top = 22
   const commodityOiOnly = isCommoditySymbol(symbol)
   const bottom = commodityOiOnly ? 38 : 88
@@ -807,7 +823,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
       const end = isLastVisible ? Math.min(seg.end, replayMinute) : seg.end
       const previous = zones.at(-1)
       const elapsedMs = previous ? seg.atMs - previous.atMs : Infinity
-      if (previous && previous.strike === seg.strike && previous.bias === seg.bias && elapsedMs <= 2 * 60_000) {
+      if (previous && previous.strike === seg.strike && elapsedMs <= 2 * 60_000) {
         previous.end = end
         previous.at = seg.at
         previous.atMs = seg.atMs
@@ -1420,7 +1436,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
         const isExtreme = strongestPositive?.strike === row.strike || strongestNegative?.strike === row.strike
         const isAbsoluteExtreme = strongestAbsolute?.strike === row.strike
         const emphasis = isExtreme || isAbsoluteExtreme
-        return <line key={`strike-overlay-${row.strike}`} x1={timelineLeft} x2={width - right} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className={`oi-wall-level ${wallSideClass(row)}${strongestPositive?.strike === row.strike ? ' top-positive' : ''}${strongestNegative?.strike === row.strike ? ' top-negative' : ''}${isAbsoluteExtreme ? ' top-absolute' : ''}`} style={{ strokeWidth: `${emphasis ? 2.4 + 2.2 * strength : 0.9 + 1.4 * strength}px`, opacity: emphasis ? .92 : .16 + .24 * strength }}><title>{`${row.strike.toLocaleString('en-IN')} strike · ${wallMetricDescription(row)}${isAbsoluteExtreme ? ` · strongest absolute ${selectedMetricLabel}` : ''}`}</title></line>
+        return <line key={`strike-overlay-${row.strike}`} x1={timelineLeft} x2={width - right} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className={`oi-wall-level ${wallSideClass(row)}${strongestPositive?.strike === row.strike ? ' top-positive' : ''}${strongestNegative?.strike === row.strike ? ' top-negative' : ''}${isAbsoluteExtreme ? ' top-absolute' : ''}`} style={{ strokeWidth: `${emphasis ? 2.4 + 2.2 * strength : 1.15 + 1.2 * strength}px`, opacity: emphasis ? .92 : .36 + .3 * strength }}><title>{`${row.strike.toLocaleString('en-IN')} strike · ${wallMetricDescription(row)}${isAbsoluteExtreme ? ` · strongest absolute ${selectedMetricLabel}` : ''}`}</title></line>
       })}
       {!commodityOiOnly && isOiChangeMetric && profile.map((row) => {
         const isGammaWall = gammaWallStrikes.callWall === row.strike || gammaWallStrikes.putWall === row.strike
@@ -1436,20 +1452,18 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
       {currentChartPrice !== null && currentChartPrice >= low && currentChartPrice <= high && <g className="oi-wall-current-price-ref">
         <line x1={timelineLeft} x2={width - right} y1={y(currentChartPrice)} y2={y(currentChartPrice)} className={`oi-wall-current-price-line ${priceMode === 'futures' && !commodityOiOnly ? 'futures' : 'spot'}`} />
         <g className={`oi-wall-current-price-tag ${priceMode === 'futures' && !commodityOiOnly ? 'futures' : 'spot'}`}>
-          <rect x={width - right - 62} y={y(currentChartPrice) - 9} width={58} height={18} rx={4} />
-          <text x={width - right - 33} y={y(currentChartPrice) + 3.5} textAnchor="middle">{currentChartPrice.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
+          <rect x={width - right + 6} y={y(currentChartPrice) - 9} width={58} height={18} rx={4} />
+          <text x={width - right + 35} y={y(currentChartPrice) + 3.5} textAnchor="middle">{currentChartPrice.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</text>
         </g>
       </g>}
       <path d={priceLinePath} className={`oi-wall-line ${priceMode === 'futures' ? 'futures' : 'spot'}`}/>
       {!commodityOiOnly && <path d={initiatedDeltaLinePath} className="oi-wall-line initiated-delta"><title>Overall initiated delta since {aggregateDeltaBaselineIndex >= 0 ? formatIstClock(scalePoints[aggregateDeltaBaselineIndex]!.at) : selectedStartLabel} · valid captured observations connected across unavailable samples; no values are interpolated</title></path>}
       {!isTotalOiMetric && showTotalOiWalls && (() => {
-        const priceY = currentChartPrice !== null ? y(currentChartPrice) : null
         const renderWallTag = (wall: OIWallProfileRow, kind: 'call' | 'put', offsetSameStrike: number) => {
           const text = `${kind === 'call' ? 'CE' : 'PE'} ${formatOiUnits((kind === 'call' ? wall.callOi : wall.putOi) ?? 0)}`
           const pillW = 66
           const wallY = y(chartStrike(wall.strike)) + offsetSameStrike
-          const nearPrice = priceY !== null && Math.abs(wallY - priceY) < 20
-          const pillX = width - right - (nearPrice ? 132 : pillW + 4)
+          const pillX = width - right + 6
           return <g key={`raw-wall-pill-${kind}`} className={`oi-wall-raw-pill ${kind}`}>
             <rect x={pillX} y={wallY - 8} width={pillW} height={15} rx={4} />
             <text x={pillX + pillW / 2} y={wallY + 2.5} textAnchor="middle">{text}</text>
@@ -1464,17 +1478,34 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
       })()}
       {showGoldenStrikeTimers && goldenStrikeZones.length > 0 && (() => {
         const activeZone = goldenStrikeZones[goldenStrikeZones.length - 1]!
-        const label = `${activeZone.durationMinutes}m${activeZone.driverTag ? ` · ${activeZone.driverTag}` : ''}`
+        const label = `${activeZone.durationMinutes}m`
         const pillW = Math.max(36, label.length * 6.1 + 14)
         const endX = xAtMinute(activeZone.end)
         const centerX = xAtMinute((activeZone.start + activeZone.end) / 2)
         const preferredX = Math.max(centerX - pillW / 2, endX - pillW - 4)
         const pillX = Math.max(timelineLeft + 6, Math.min(width - right - pillW - 76, preferredX))
-        const pillY = Math.max(top + 2, y(chartStrike(activeZone.strike)) - 22)
-        return <g className={`oi-wall-golden-pill ${activeZone.bias}`}>
-          <rect x={pillX} y={pillY} width={pillW} height={15} rx={4} />
-          <text x={pillX + pillW / 2} y={pillY + 10.5} textAnchor="middle">{label}</text>
-        </g>
+        const strikeY = y(chartStrike(activeZone.strike))
+        const aboveY = Math.max(top + 2, strikeY - 22)
+        const belowY = Math.min(height - bottom - 17, strikeY + 8)
+        const priceY = currentChartPrice === null ? null : y(currentChartPrice)
+        const overlapsSpot = (candidateY: number) => priceY !== null && Math.abs(candidateY + 7.5 - priceY) < 15
+        const pillY = overlapsSpot(aboveY) && !overlapsSpot(belowY)
+          ? belowY
+          : overlapsSpot(aboveY) && overlapsSpot(belowY) && priceY !== null && Math.abs(belowY + 7.5 - priceY) > Math.abs(aboveY + 7.5 - priceY)
+            ? belowY
+            : aboveY
+        const driverLabel = activeZone.driverTag
+        const driverW = driverLabel ? Math.min(width - (width - right + 76) - 4, driverLabel.length * 5.5 + 12) : 0
+        return <>
+          <g className={`oi-wall-golden-pill ${activeZone.bias}`}>
+            <rect x={pillX} y={pillY} width={pillW} height={15} rx={4} />
+            <text x={pillX + pillW / 2} y={pillY + 10.5} textAnchor="middle">{label}</text>
+          </g>
+          {driverLabel && <g className={`oi-wall-golden-pill ${activeZone.bias}`}>
+            <rect x={width - right + 76} y={strikeY - 8} width={driverW} height={16} rx={5} />
+            <text x={width - right + 76 + driverW / 2} y={strikeY + 3} textAnchor="middle">{driverLabel}</text>
+          </g>}
+        </>
       })()}
       {hovered && hoveredIndex !== null && <line x1={x(hoveredIndex)} x2={x(hoveredIndex)} y1={top} y2={sampleBottom} className="oi-wall-cursor"/>}
       {timeTicks.map((minute, index) => { const time = clockLabel(minute); return <text key={minute} x={xAtMinute(minute)} y={height - 10} textAnchor={index === 0 ? 'start' : index === timeTicks.length - 1 ? 'end' : 'middle'} className="pinlane-axis-label">{time}</text> })}
@@ -2273,8 +2304,9 @@ export function PinBreakTab({ focusRequest, onFocusRequestHandled, active = true
 }
 
 export function NearbyOIWallTab({ active = true, onNotification, focusRequest, onFocusRequestHandled }: { active?: boolean; onNotification?: (notification: NewAppNotification) => void; focusRequest?: { symbol: InstrumentSymbol; requestId: number } | null; onFocusRequestHandled?: (requestId: number) => void }) {
-  const [barMetric, setBarMetric] = useState<OIWallBarMetric>('change')
-  const [selectedSymbols, setSelectedSymbols] = useState<InstrumentSymbol[]>(['NIFTY'])
+  const [initialUrlState] = useState(initialOiWallUrlState)
+  const [barMetric, setBarMetric] = useState<OIWallBarMetric>(initialUrlState.metric)
+  const [selectedSymbols, setSelectedSymbols] = useState<InstrumentSymbol[]>([initialUrlState.symbol])
   const [instrumentMenuOpen, setInstrumentMenuOpen] = useState(false)
   const [instrumentQuery, setInstrumentQuery] = useState('')
   const instrumentPickerRef = useRef<HTMLDivElement>(null)
@@ -2282,14 +2314,14 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
   const [chartClickTarget, setChartClickTarget] = useState<'start' | 'end'>('end')
   const [ignoreOpeningFiveMinutes, setIgnoreOpeningFiveMinutes] = useState(() => localStorage.getItem('hedgewall:oi-wall-ignore-opening-five') !== 'false')
   const [oiCompareStartOverride, setOiCompareStartOverride] = useState<string | null>(null)
-  const [expandedSymbol, setExpandedSymbol] = useState<InstrumentSymbol | null>('NIFTY')
+  const [expandedSymbol, setExpandedSymbol] = useState<InstrumentSymbol | null>(initialUrlState.symbol)
   const [snapshotsBySymbol, setSnapshotsBySymbol] = useState<Partial<Record<InstrumentSymbol, RecordedQuoteSnapshot[]>>>({})
   const [oiHistoryBySymbol, setOiHistoryBySymbol] = useState<Partial<Record<InstrumentSymbol, { session: string; expiry: string; ignoreOpeningFive: boolean; revision: number; history: OIWallPoint[]; flow: Array<{ initiatedCr: number; readPct: number } | null> }>>>({})
   const [sessionsBySymbol, setSessionsBySymbol] = useState<Partial<Record<InstrumentSymbol, string[]>>>({})
   const [expiriesBySymbol, setExpiriesBySymbol] = useState<Partial<Record<InstrumentSymbol, string[]>>>({})
   const [selectedExpiryBySymbol, setSelectedExpiryBySymbol] = useState<Partial<Record<InstrumentSymbol, string>>>({})
-  const [selectedSession, setSelectedSession] = useState('')
-  const [replayAt, setReplayAt] = useState<string | null>(null)
+  const [selectedSession, setSelectedSession] = useState(initialUrlState.session)
+  const [replayAt, setReplayAt] = useState<string | null>(initialUrlState.at)
   const [chartRange, setChartRange] = useState<{ start: number; end: number } | null>(null)
   const [loading, setLoading] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<InstrumentSymbol, string>>>({})
@@ -2305,6 +2337,35 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
   selectedSessionRef.current = selectedSession
   const selectedSymbolsKey = selectedSymbols.join(',')
   const sessionAvailabilityKey = selectedSymbols.map((symbol) => (sessionsBySymbol[symbol] ?? []).join(',')).join('|')
+
+  useEffect(() => {
+    if (!active) return
+    const url = new URL(window.location.href)
+    url.searchParams.set('tab', 'oiwalls')
+    url.searchParams.set('symbol', selectedSymbols[0] ?? 'NIFTY')
+    if (selectedSession) url.searchParams.set('session', selectedSession)
+    else url.searchParams.delete('session')
+    if (replayAt) url.searchParams.set('at', replayAt)
+    else url.searchParams.delete('at')
+    url.searchParams.set('metric', barMetric)
+    window.history.replaceState(null, '', url)
+  }, [active, selectedSymbolsKey, selectedSession, replayAt, barMetric])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const query = new URLSearchParams(window.location.search)
+      if (query.get('tab') !== 'oiwalls') return
+      const requested = initialOiWallUrlState()
+      manualSymbolRef.current = true
+      setSelectedSymbols([requested.symbol])
+      setExpandedSymbol(requested.symbol)
+      setBarMetric(requested.metric)
+      setSelectedSession(requested.session)
+      setReplayAt(requested.at)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('hedgewall:oi-wall-ignore-opening-five', String(ignoreOpeningFiveMinutes))
