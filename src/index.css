@@ -461,7 +461,7 @@ body { background: var(--bg); min-height: 100vh; }
 .oi-wall-line { fill: none; stroke-width: 2.3; vector-effect: non-scaling-stroke; }
 .oi-wall-line.spot { stroke: #63a7ff; stroke-width: 2.7; }
 .oi-wall-line.futures { stroke: #ffc857; stroke-width: 2.7; }
-.oi-wall-line.initiated-delta { stroke: #d28bff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.oi-wall-line.initiated-delta { stroke: #d28bff; stroke-width: 1.5; opacity: .72; stroke-linecap: round; stroke-linejoin: round; }
 .oi-wall-delta-zero { stroke: #c28bdd; stroke-width: 1; stroke-dasharray: 3 4; opacity: .46; vector-effect: non-scaling-stroke; }
 .oi-wall-delta-grid { stroke: #342a3b; stroke-width: 1; opacity: .35; vector-effect: non-scaling-stroke; }
 .oi-wall-delta-axis-label { fill: #d0a7e8; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -473,25 +473,34 @@ body { background: var(--bg); min-height: 100vh; }
 .oi-wall-level.bullish { stroke: #45d483; }
 .oi-wall-level.balanced { stroke: #83939c; }
 .oi-wall-level.top-absolute { filter: drop-shadow(0 0 2px #f4cf66); }
-.oi-wall-golden-halo { stroke-width: 20; stroke-linecap: round; opacity: .32; filter: none; vector-effect: non-scaling-stroke; pointer-events: stroke; }
-.oi-wall-golden-halo.active { stroke-width: 23; opacity: .58; }
+.oi-wall-golden-halo { stroke-width: 8; stroke-linecap: butt; opacity: .20; filter: none; vector-effect: non-scaling-stroke; pointer-events: stroke; }
+.oi-wall-golden-halo.active { stroke-width: 11; stroke-linecap: round; opacity: .38; }
 .oi-wall-golden-halo.bullish { stroke: #45d483; }
 .oi-wall-golden-halo.bearish { stroke: #ff777d; }
 .oi-wall-golden-halo.neutral { stroke: #a2adb4; }
-.oi-wall-golden-duration { font-size: 9px; font-weight: 700; paint-order: stroke; stroke: #081014; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
-.oi-wall-golden-duration.bullish { fill: #64e39a; }
-.oi-wall-golden-duration.bearish { fill: #ff9297; }
-.oi-wall-golden-duration.neutral { fill: #c3cbd0; }
+.oi-wall-golden-pill { pointer-events: none; }
+.oi-wall-golden-pill rect { fill: #0d171c; stroke-width: 1; }
+.oi-wall-golden-pill.bullish rect { stroke: #45d483; }
+.oi-wall-golden-pill.bearish rect { stroke: #ff777d; }
+.oi-wall-golden-pill.neutral rect { stroke: #83939c; }
+.oi-wall-golden-pill text { font-size: 9.5px; font-weight: 750; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.oi-wall-golden-pill.bullish text { fill: #64e39a; }
+.oi-wall-golden-pill.bearish text { fill: #ff9297; }
+.oi-wall-golden-pill.neutral text { fill: #c3cbd0; }
 .oi-wall-legend .golden-strike-halo { display: inline-block; width: 12px; height: 5px; border-radius: 999px; box-shadow: none; }
 .oi-wall-legend .golden-strike-halo.bullish { background: #45d483; }
 .oi-wall-legend .golden-strike-halo.bearish { background: #ff777d; }
 .oi-wall-legend i.raw-oi-wall { border-top: 2px dashed #e7c77a; opacity: .85; }
-.oi-wall-raw-anchor line { stroke-width: 1.3; stroke-dasharray: 5 5; opacity: .55; vector-effect: non-scaling-stroke; pointer-events: none; }
-.oi-wall-raw-anchor.call line { stroke: #ff8e86; }
-.oi-wall-raw-anchor.put line { stroke: #55d6bd; }
-.oi-wall-raw-anchor text { font-size: 9px; font-weight: 750; letter-spacing: .03em; paint-order: stroke; stroke: #081014; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
-.oi-wall-raw-anchor.call text { fill: #ff9c94; }
-.oi-wall-raw-anchor.put text { fill: #69dfc8; }
+.oi-wall-raw-anchor-line { stroke-width: 1.2; stroke-dasharray: 5 5; opacity: .5; vector-effect: non-scaling-stroke; pointer-events: none; }
+.oi-wall-raw-anchor-line.call { stroke: #ff8e86; }
+.oi-wall-raw-anchor-line.put { stroke: #55d6bd; }
+.oi-wall-raw-pill { pointer-events: none; }
+.oi-wall-raw-pill rect { fill: #0d171c; stroke-width: 1; }
+.oi-wall-raw-pill.call rect { stroke: #ff8e86; }
+.oi-wall-raw-pill.put rect { stroke: #55d6bd; }
+.oi-wall-raw-pill text { font-size: 9.5px; font-weight: 750; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.oi-wall-raw-pill.call text { fill: #ffaba4; }
+.oi-wall-raw-pill.put text { fill: #7be7d1; }
 .oi-wall-response-marker line { stroke-width: 1; stroke-dasharray: 3 4; opacity: .7; vector-effect: non-scaling-stroke; }
 .oi-wall-response-marker circle { fill: #101a20; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 .oi-wall-response-marker.caution line, .oi-wall-response-marker.caution circle { stroke: #edbd70; }

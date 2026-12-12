@@ -386,7 +386,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
   }
   const scaleDeltaBaseline = aggregateDeltaBaseline
   const deltaScale = useMemo(() => scaleInitiatedDeltaSeries.reduce((maxValue, reading) => Math.max(maxValue, reading ? Math.abs(scaleDeltaBaseline === null ? reading.initiatedCr : reading.initiatedCr - scaleDeltaBaseline) : 0), 1), [scaleInitiatedDeltaSeries, scaleDeltaBaseline])
-  const yDelta = (value: number) => top + (deltaScale - value) / (deltaScale * 2) * plotHeight
+  const yDelta = (value: number) => top + 14 + (deltaScale - value) / (deltaScale * 2) * Math.max(40, plotHeight - 30)
   const sampleTop = height - bottom + 8
   const sampleBottom = height - 24
   const sampleZeroY = (sampleTop + sampleBottom) / 2
@@ -1134,8 +1134,8 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
         }
         const at5m = findSpotAt(pointMs + 5 * 60_000)
         const at15m = findSpotAt(pointMs + 15 * 60_000)
-        const delta5m = at5m ? at5m.spot - spot : null
-        const delta15m = at15m ? at15m.spot - spot : null
+        const delta5m = at5m && pointTimesMs[at5m.idx]! - pointMs <= 10 * 60_000 ? at5m.spot - spot : null
+        const delta15m = at15m && pointTimesMs[at15m.idx]! - pointMs <= 35 * 60_000 ? at15m.spot - spot : null
         let lastValidSpot = spot
         let lastValidMs = pointMs
         for (let k = points.length - 1; k > i; k -= 1) {
@@ -1337,20 +1337,11 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
       {!commodityOiOnly && sampleNegPath && <path d={sampleNegPath} className="timeline-sample-delta-path negative" />}
       {goldenStrikeZones.map((zone, index) => <g key={`golden-strike-zone-${zone.strike}-${zone.start}-${index}`} className="oi-wall-golden-zone">
         <line x1={xAtMinute(zone.start)} x2={xAtMinute(zone.end)} y1={y(chartStrike(zone.strike))} y2={y(chartStrike(zone.strike))} className={`oi-wall-golden-halo ${zone.bias}${index === goldenStrikeZones.length - 1 ? ' active' : ''}`} />
-        {showGoldenStrikeTimers && index === goldenStrikeZones.length - 1 && <text x={xAtMinute((zone.start + zone.end) / 2)} y={y(chartStrike(zone.strike)) - 8} textAnchor="middle" className={`oi-wall-golden-duration ${zone.bias}`}>{zone.durationMinutes}m{zone.driverTag ? ` · ${zone.driverTag}` : ''}</text>}
         <title>{`${zone.strike.toLocaleString('en-IN')} was the strongest strike for selected metric (${selectedMetricLabel}) · halo bias from ${goldenBiasLabel}: ${zone.bias}${zone.driverDetail ? ` · ${zone.driverDetail}` : ''} · active for ${zone.durationMinutes} min through ${formatIstClock(zone.at)} IST`}</title>
       </g>)}
       {!isTotalOiMetric && showTotalOiWalls && <>
-        {rawOiWalls.callWall && <g className="oi-wall-raw-anchor call">
-          <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.callWall.strike))} y2={y(chartStrike(rawOiWalls.callWall.strike))} />
-          <text x={timelineLeft + 6} y={y(chartStrike(rawOiWalls.callWall.strike)) - 4}>{`CE WALL ${formatOiUnits(rawOiWalls.callWall.callOi ?? 0)}`}</text>
-          <title>{`Total OI Call Wall at ${rawOiWalls.callWall.strike.toLocaleString('en-IN')}: CE ${formatOi(rawOiWalls.callWall.callOi)} · PE ${formatOi(rawOiWalls.callWall.putOi)}`}</title>
-        </g>}
-        {rawOiWalls.putWall && <g className="oi-wall-raw-anchor put">
-          <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.putWall.strike))} y2={y(chartStrike(rawOiWalls.putWall.strike))} />
-          <text x={timelineLeft + 6} y={y(chartStrike(rawOiWalls.putWall.strike)) + (rawOiWalls.callWall?.strike === rawOiWalls.putWall.strike ? 10 : -4)}>{`PE WALL ${formatOiUnits(rawOiWalls.putWall.putOi ?? 0)}`}</text>
-          <title>{`Total OI Put Wall at ${rawOiWalls.putWall.strike.toLocaleString('en-IN')}: PE ${formatOi(rawOiWalls.putWall.putOi)} · CE ${formatOi(rawOiWalls.putWall.callOi)}`}</title>
-        </g>}
+        {rawOiWalls.callWall && <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.callWall.strike))} y2={y(chartStrike(rawOiWalls.callWall.strike))} className="oi-wall-raw-anchor-line call" />}
+        {rawOiWalls.putWall && <line x1={timelineLeft} x2={width - right} y1={y(chartStrike(rawOiWalls.putWall.strike))} y2={y(chartStrike(rawOiWalls.putWall.strike))} className="oi-wall-raw-anchor-line put" />}
       </>}
       {!commodityOiOnly && <text x={width - right + 5} y={top - 6} textAnchor="start" className="oi-wall-delta-axis-label">Δ Cr</text>}
       <text x={profileCenter} y={top - 6} textAnchor="middle" className="oi-wall-profile-heading">{isNetDeltaMetric ? `NET Δ${barMetric === 'net-delta-5m' ? ' · 5M' : barMetric === 'net-delta-30m' ? ' · 30M' : ''} (Cr)` : barMetric === 'writing' ? 'BUILDUP (Cr)' : isPremiumChangeMetric ? `OI PREMIUM Δ${barMetric === 'premium-change-30m' ? ' · 30M' : ''} (₹ Cr)` : isOiChangeMetric ? `OI Δ${barMetric === 'change-5m' ? ' · 5M' : barMetric === 'change-15m' ? ' · 15M' : barMetric === 'change-30m' ? ' · 30M' : ''} (k)` : 'OI (Cr)'}</text>
@@ -1429,7 +1420,7 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
         const isExtreme = strongestPositive?.strike === row.strike || strongestNegative?.strike === row.strike
         const isAbsoluteExtreme = strongestAbsolute?.strike === row.strike
         const emphasis = isExtreme || isAbsoluteExtreme
-        return <line key={`strike-overlay-${row.strike}`} x1={timelineLeft} x2={width - right} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className={`oi-wall-level ${wallSideClass(row)}${strongestPositive?.strike === row.strike ? ' top-positive' : ''}${strongestNegative?.strike === row.strike ? ' top-negative' : ''}${isAbsoluteExtreme ? ' top-absolute' : ''}`} style={{ strokeWidth: `${1.1 + 4.4 * strength}px`, opacity: emphasis ? .98 : .38 + .52 * strength }}><title>{`${row.strike.toLocaleString('en-IN')} strike · ${wallMetricDescription(row)}${isAbsoluteExtreme ? ` · strongest absolute ${selectedMetricLabel}` : ''}`}</title></line>
+        return <line key={`strike-overlay-${row.strike}`} x1={timelineLeft} x2={width - right} y1={y(chartStrike(row.strike))} y2={y(chartStrike(row.strike))} className={`oi-wall-level ${wallSideClass(row)}${strongestPositive?.strike === row.strike ? ' top-positive' : ''}${strongestNegative?.strike === row.strike ? ' top-negative' : ''}${isAbsoluteExtreme ? ' top-absolute' : ''}`} style={{ strokeWidth: `${emphasis ? 2.4 + 2.2 * strength : 0.9 + 1.4 * strength}px`, opacity: emphasis ? .92 : .16 + .24 * strength }}><title>{`${row.strike.toLocaleString('en-IN')} strike · ${wallMetricDescription(row)}${isAbsoluteExtreme ? ` · strongest absolute ${selectedMetricLabel}` : ''}`}</title></line>
       })}
       {!commodityOiOnly && isOiChangeMetric && profile.map((row) => {
         const isGammaWall = gammaWallStrikes.callWall === row.strike || gammaWallStrikes.putWall === row.strike
@@ -1451,6 +1442,40 @@ function OIWallReplay({ points, scalePoints, snapshots, selectPoint, onReplayAt,
       </g>}
       <path d={priceLinePath} className={`oi-wall-line ${priceMode === 'futures' ? 'futures' : 'spot'}`}/>
       {!commodityOiOnly && <path d={initiatedDeltaLinePath} className="oi-wall-line initiated-delta"><title>Overall initiated delta since {aggregateDeltaBaselineIndex >= 0 ? formatIstClock(scalePoints[aggregateDeltaBaselineIndex]!.at) : selectedStartLabel} · valid captured observations connected across unavailable samples; no values are interpolated</title></path>}
+      {!isTotalOiMetric && showTotalOiWalls && (() => {
+        const priceY = currentChartPrice !== null ? y(currentChartPrice) : null
+        const renderWallTag = (wall: OIWallProfileRow, kind: 'call' | 'put', offsetSameStrike: number) => {
+          const text = `${kind === 'call' ? 'CE' : 'PE'} ${formatOiUnits((kind === 'call' ? wall.callOi : wall.putOi) ?? 0)}`
+          const pillW = 66
+          const wallY = y(chartStrike(wall.strike)) + offsetSameStrike
+          const nearPrice = priceY !== null && Math.abs(wallY - priceY) < 20
+          const pillX = width - right - (nearPrice ? 132 : pillW + 4)
+          return <g key={`raw-wall-pill-${kind}`} className={`oi-wall-raw-pill ${kind}`}>
+            <rect x={pillX} y={wallY - 8} width={pillW} height={15} rx={4} />
+            <text x={pillX + pillW / 2} y={wallY + 2.5} textAnchor="middle">{text}</text>
+            <title>{`Total OI ${kind === 'call' ? 'Call' : 'Put'} Wall at ${wall.strike.toLocaleString('en-IN')}: CE ${formatOi(wall.callOi)} · PE ${formatOi(wall.putOi)}`}</title>
+          </g>
+        }
+        const sameStrike = rawOiWalls.callWall && rawOiWalls.putWall && rawOiWalls.callWall.strike === rawOiWalls.putWall.strike
+        return <>
+          {rawOiWalls.callWall && renderWallTag(rawOiWalls.callWall, 'call', sameStrike ? -9 : 0)}
+          {rawOiWalls.putWall && renderWallTag(rawOiWalls.putWall, 'put', sameStrike ? 9 : 0)}
+        </>
+      })()}
+      {showGoldenStrikeTimers && goldenStrikeZones.length > 0 && (() => {
+        const activeZone = goldenStrikeZones[goldenStrikeZones.length - 1]!
+        const label = `${activeZone.durationMinutes}m${activeZone.driverTag ? ` · ${activeZone.driverTag}` : ''}`
+        const pillW = Math.max(36, label.length * 6.1 + 14)
+        const endX = xAtMinute(activeZone.end)
+        const centerX = xAtMinute((activeZone.start + activeZone.end) / 2)
+        const preferredX = Math.max(centerX - pillW / 2, endX - pillW - 4)
+        const pillX = Math.max(timelineLeft + 6, Math.min(width - right - pillW - 76, preferredX))
+        const pillY = Math.max(top + 2, y(chartStrike(activeZone.strike)) - 22)
+        return <g className={`oi-wall-golden-pill ${activeZone.bias}`}>
+          <rect x={pillX} y={pillY} width={pillW} height={15} rx={4} />
+          <text x={pillX + pillW / 2} y={pillY + 10.5} textAnchor="middle">{label}</text>
+        </g>
+      })()}
       {hovered && hoveredIndex !== null && <line x1={x(hoveredIndex)} x2={x(hoveredIndex)} y1={top} y2={sampleBottom} className="oi-wall-cursor"/>}
       {timeTicks.map((minute, index) => { const time = clockLabel(minute); return <text key={minute} x={xAtMinute(minute)} y={height - 10} textAnchor={index === 0 ? 'start' : index === timeTicks.length - 1 ? 'end' : 'middle'} className="pinlane-axis-label">{time}</text> })}
       {selectionDrag && <rect x={Math.min(selectionDrag.startX, selectionDrag.endX)} y={top} width={Math.abs(selectionDrag.endX - selectionDrag.startX)} height={height - top - 18} className="oi-wall-selection-band" />}
@@ -2270,6 +2295,7 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
   const [errors, setErrors] = useState<Partial<Record<InstrumentSymbol, string>>>({})
   const [lastLoaded, setLastLoaded] = useState<Date | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
+  const manualSymbolRef = useRef(false)
   const sessionsRef = useRef<Partial<Record<InstrumentSymbol, string[]>>>({})
   const sessionErrorsRef = useRef<Partial<Record<InstrumentSymbol, string>>>({})
   const snapshotCacheRef = useRef<Partial<Record<InstrumentSymbol, { session: string; expiry: string; rows: RecordedQuoteSnapshot[] }>>>({})
@@ -2303,6 +2329,7 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
 
   useEffect(() => {
     if (!focusRequest) return
+    manualSymbolRef.current = true
     setSelectedSymbols([focusRequest.symbol])
     setExpandedSymbol(focusRequest.symbol)
     setReplayAt(null)
@@ -2335,6 +2362,22 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
         }
       }))
       if (disposed) return
+      if (!manualSymbolRef.current && selectedSymbols.length === 1 && selectedSymbols[0] === 'NIFTY' && !(settled[0]?.[1]?.length)) {
+        for (const fallback of INDEX_SYMBOLS.filter((item) => item !== 'NIFTY')) {
+          try {
+            const fallbackResponse = await fetch(`/api/positioning/sessions?symbol=${fallback}`, { cache: 'no-store' })
+            if (!fallbackResponse.ok) continue
+            const fallbackBody = await fallbackResponse.json() as { sessions?: string[] }
+            if ((fallbackBody.sessions ?? []).length > 0) {
+              if (!disposed) {
+                setSelectedSymbols([fallback])
+                setExpandedSymbol(fallback)
+              }
+              return
+            }
+          } catch { /* Keep default NIFTY message if fallback probe fails. */ }
+        }
+      }
       const next = Object.fromEntries(settled.map(([symbol, dates]) => [symbol, dates])) as Partial<Record<InstrumentSymbol, string[]>>
       setExpiriesBySymbol((current) => ({ ...current, ...Object.fromEntries(settled.map(([symbol, , expiries]) => [symbol, expiries])) }))
       setSelectedExpiryBySymbol((current) => ({ ...current, ...Object.fromEntries(settled.map(([symbol, , , expiry]) => [symbol, expiry])) }))
@@ -2553,6 +2596,7 @@ export function NearbyOIWallTab({ active = true, onNotification, focusRequest, o
     return () => document.removeEventListener('keydown', handleReplayShortcut, true)
   }, [active])
   const toggleSymbol = (symbol: InstrumentSymbol) => {
+    manualSymbolRef.current = true
     setReplayAt(null)
     setOiCompareStartOverride(null)
     setSelectedSymbols([symbol])

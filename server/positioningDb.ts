@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { RawOptionLeg } from '../src/types/options.js'
@@ -456,6 +456,29 @@ export function importQuoteSnapshots(snapshots: StoredQuoteSnapshot[], fallbackS
     imported += 1
   }
   return imported
+}
+
+export function seedSampleDataIfEmpty(samplePath = resolve('data/sample_data.json')): number {
+  const existing = db.prepare('SELECT COUNT(*) AS count FROM quote_snapshots').get() as { count: number }
+  if (existing.count > 0 || !existsSync(samplePath)) return 0
+  const parsed = JSON.parse(readFileSync(samplePath, 'utf8')) as unknown
+  if (!Array.isArray(parsed)) return 0
+  const snapshots: StoredQuoteSnapshot[] = parsed.flatMap((row) => {
+    if (!row || typeof row !== 'object') return []
+    const item = row as Record<string, unknown>
+    return [{
+      at: String(item.at ?? ''),
+      spot: Number(item.spot),
+      futuresPrice: item.futuresPrice != null
+        ? Number(item.futuresPrice)
+        : item.futures_price != null ? Number(item.futures_price) : null,
+      legs: Array.isArray(item.legs) ? item.legs as RawOptionLeg[] : [],
+      ...(typeof item.expiry === 'string' && item.expiry ? { expiry: item.expiry } : {}),
+      ...(item.source === 'indstocks' || item.source === 'nse_eod' ? { source: item.source } : { source: 'indstocks' as const }),
+      ...(isInstrumentSymbol(item.symbol) ? { symbol: item.symbol } : {}),
+    }]
+  })
+  return importQuoteSnapshots(snapshots)
 }
 
 export function isValidSnapshot(value: unknown): value is StoredQuoteSnapshot {

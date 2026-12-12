@@ -2,7 +2,7 @@ import express from 'express'
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { config, getIndstocksAuthState, setIndstocksAuthState } from './config.js'
-import { addAppNotification, buildAndSaveOIWallHistory, clearFlowSurgeEventsForSession, closePaperTrade, createPaperTrade, deletePaperTrade, dismissAppNotification, getActiveOneWaySetupEvents, getAppNotifications, getCachedOIWallHistory, getFlowSurgeEvents, getIronFlyState, getOneWaySetupBackfilledSessions, getOneWaySetupHistory, getPaperTrades, getQuoteSnapshotExpiries, getQuoteSnapshotRevision, getQuoteSnapshotSessionDates, getQuoteSnapshots, getQuoteSnapshotsForSession, getQuoteSnapshotsSince, importIronFlyState, importQuoteSnapshots, isValidSnapshot, recordFlowSurgeEvent, saveIronFlyState } from './positioningDb.js'
+import { addAppNotification, buildAndSaveOIWallHistory, clearFlowSurgeEventsForSession, closePaperTrade, createPaperTrade, deletePaperTrade, dismissAppNotification, getActiveOneWaySetupEvents, getAppNotifications, getCachedOIWallHistory, getFlowSurgeEvents, getIronFlyState, getOneWaySetupBackfilledSessions, getOneWaySetupHistory, getPaperTrades, getQuoteSnapshotExpiries, getQuoteSnapshotRevision, getQuoteSnapshotSessionDates, getQuoteSnapshots, getQuoteSnapshotsForSession, getQuoteSnapshotsSince, importIronFlyState, importQuoteSnapshots, isValidSnapshot, recordFlowSurgeEvent, saveIronFlyState, seedSampleDataIfEmpty } from './positioningDb.js'
 import { capturePositioningNow, startPositioningRecorder } from './positioningRecorder.js'
 import { saveIndstocksToken, saveIndstocksTotp } from './tokenFile.js'
 import { makeTotp } from './indstocksTotp.js'
@@ -401,6 +401,12 @@ async function startServer() {
     app.use(vite.middlewares)
   }
 
+  try {
+    const seeded = seedSampleDataIfEmpty()
+    if (seeded > 0) console.log(`Seeded ${seeded} sample snapshots from data/sample_data.json.`)
+  } catch (error) {
+    console.error('Could not seed sample snapshots:', error instanceof Error ? error.message : error)
+  }
   startPositioningRecorder()
   app.listen(port, '0.0.0.0', () => {
     console.log(`Hedgewall server listening on http://0.0.0.0:${port}`)
