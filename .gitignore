@@ -12,9 +12,6 @@ dist
 dist-ssr
 *.local
 .env.local
-data/*.sqlite
-data/*.sqlite-shm
-data/*.sqlite-wal
 
 # Test coverage
 coverage
@@ -29,3 +26,7 @@ coverage
 *.njsproj
 *.sln
 *.sw?
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-shm
+*.iml
